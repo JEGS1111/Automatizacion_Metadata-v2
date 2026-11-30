@@ -1,11 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Plantillas SQL reales y editables para exportar desde DBeaver y Archidhu.
-
-La aplicación no se conecta directamente a SQL Server: estas consultas quedan
-listas con el número de subserie y lote(s) seleccionados para copiar y pegar en
-DBeaver. Cada subserie puede guardar sus propias plantillas en
-``config/series.json`` bajo ``sql_templates``.
-"""
+"""Plantillas SQL reales y editables para exportar desde DBeaver (INDEXGO / INDEXAI) y Archidhu."""
 from __future__ import annotations
 
 import json
@@ -13,17 +7,20 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
-from .config import CONFIG_PATH, Settings
+from .config import CONFIG_PATH, Settings, normalize_index_source
 from .io import ColumnResolver, read_table
 from .text import clean, clean_id, norm, short_lote_name, to_int
 
 SQL_KINDS: tuple[str, ...] = ("expediente", "documento", "fuds_puente", "archidhu")
+SQL_KINDS_INDEXAI: tuple[str, ...] = ("expediente", "documento")
 SQL_LABELS: dict[str, str] = {
     "expediente": "1. Expediente",
     "documento": "2. Documento",
     "fuds_puente": "3. Lista FUDs (puente)",
     "archidhu": "4. Archidhu",
 }
+
+EMPTY_FUDS_PLACEHOLDER = "NULL  /* sin FUDs: usa Rellenar desde Export antes de ejecutar */"
 
 DEFAULT_SQL_TEMPLATES: dict[str, str] = {
     "expediente": """-- EXPEDIENTE · Basada en tu consulta real de base de datos
@@ -49,12 +46,10 @@ SELECT
     'CARPETA' AS UNIDAD_CONSERVACION,
     s.codigo AS CODIGO_SUBSERIE,
     s.nombre AS NOMBRE_SUBSERIE,
-    -- Nombres e identificación del expediente. Si tu tabla `expediente` no
-    -- tiene estas columnas, elimina las 3 líneas siguientes: el nombre se
-    -- tomará del export de Archidhu y, si tampoco existe, quedará en QA.
-    e.nombres AS NOMBRES,
-    e.apellidos AS APELLIDOS,
-    e.numero_identificacion AS NUMERO_IDENTIFICACION,
+    -- Si tu tabla expediente incluye nombres/identificacion (ej. SRI), descomenta las 3 lineas siguientes:
+    -- e.nombres AS NOMBRES,
+    -- e.apellidos AS APELLIDOS,
+    -- e.numero_identificacion AS NUMERO_IDENTIFICACION,
     fud_correcto.fud AS NUMERO_EXPEDIENTE,
     fd.FECHA_APERTURA,
     fd.FECHA_CIERRE,
@@ -179,6 +174,23 @@ WHERE numero_fila = 1;
 """,
 }
 
+INDEXAI_SQL_TEMPLATES: dict[str, str] = {
+    "expediente": DEFAULT_SQL_TEMPLATES["expediente"].replace(
+        "-- EXPEDIENTE · Basada en tu consulta real de base de datos",
+        "-- INDEXAI · EXPEDIENTE (FUD Individual nuevo · no requiere cruce con Archidhu)",
+        1,
+    ),
+    "documento": DEFAULT_SQL_TEMPLATES["documento"].replace(
+        "-- DOCUMENTO · Basada en tu consulta real de base de datos",
+        "-- INDEXAI · DOCUMENTO (FUD Individual nuevo · no requiere cruce con Archidhu)",
+        1,
+    ),
+}
+
+
+def sql_kinds_for(index_source: str | None = None) -> tuple[str, ...]:
+    return SQL_KINDS_INDEXAI if normalize_index_source(index_source) == "INDEXAI" else SQL_KINDS
+
 
 def normalize_lotes(lote: str | int | Iterable[str | int]) -> str:
     """Normaliza uno o varios IDs de lote como lista separada por comas ('32, 33')."""
@@ -194,17 +206,25 @@ def normalize_lotes(lote: str | int | Iterable[str | int]) -> str:
     return ", ".join(seen) if seen else "0"
 
 
-def _series_templates(settings: Settings, id_subserie: str | int) -> dict[str, str]:
-    """Devuelve las plantillas efectivas de una subserie (default + override)."""
-    templates = dict(DEFAULT_SQL_TEMPLATES)
+def _series_templates(
+    settings: Settings,
+    id_subserie: str | int,
+    index_source: str | None = None,
+) -> dict[str, str]:
+    """Devuelve las plantillas efectivas de una subserie y plataforma INDEX."""
+    idx_src = normalize_index_source(index_source)
+    kinds = sql_kinds_for(idx_src)
+    base = INDEXAI_SQL_TEMPLATES if idx_src == "INDEXAI" else DEFAULT_SQL_TEMPLATES
+    templates = {k: base[k] for k in kinds if k in base}
     try:
-        rules = settings.merged_rules(id_subserie, 0)
+        rules = settings.merged_rules(id_subserie, 0, index_source=idx_src)
     except Exception:
         rules = {}
-    overrides = rules.get("sql_templates") or {}
+    key_name = "sql_templates_indexai" if idx_src == "INDEXAI" else "sql_templates"
+    overrides = rules.get(key_name) or {}
     if isinstance(overrides, dict):
         for kind, sql in overrides.items():
-            if kind in SQL_KINDS and str(sql).strip():
+            if kind in kinds and str(sql).strip():
                 templates[kind] = str(sql)
     return templates
 
@@ -253,33 +273,51 @@ def apply_lote(
     return text
 
 
+def _replace_numero_expediente_in(sql: str, replacement_body: str) -> str:
+    """Reemplaza de forma segura el contenido dentro de numero_expediente IN (...) respetando paréntesis balanceados."""
+    match = re.search(r"(?i)\bnumero_expediente\s+IN\s*\(", sql)
+    if not match:
+        return sql
+    start_body = match.end()
+    depth = 1
+    in_quote = False
+    pos = start_body
+    n = len(sql)
+    while pos < n and depth > 0:
+        ch = sql[pos]
+        if ch == "'":
+            if in_quote and pos + 1 < n and sql[pos + 1] == "'":
+                pos += 2
+                continue
+            in_quote = not in_quote
+        elif not in_quote:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return sql[:start_body] + replacement_body + sql[pos:]
+        pos += 1
+    return sql
+
+
 def apply_fuds(sql: str, fuds: Iterable[str]) -> str:
     """Inyecta una lista de números de expediente dentro del IN (...) de Archidhu."""
     unique = sorted({clean(x) for x in fuds if clean(x)})
+    text = str(sql)
     if not unique:
-        return str(sql).replace(
-            "{fuds}",
-            "NULL  /* sin FUDs: usa 'Rellenar IN (...) desde Export' antes de ejecutar */",
-        )
+        if "{fuds}" in text:
+            return text.replace("{fuds}", EMPTY_FUDS_PLACEHOLDER)
+        return _replace_numero_expediente_in(text, EMPTY_FUDS_PLACEHOLDER)
     escaped = [val.replace("'", "''") for val in unique]
     formatted = "\n        " + ",\n        ".join(f"'{val}'" for val in escaped) + "\n    "
-    text = str(sql)
     if "{fuds}" in text:
         return text.replace("{fuds}", formatted)
-    return re.sub(
-        r"(?is)(\bnumero_expediente\s+IN\s*\()[^)]*(\))",
-        lambda m: f"{m.group(1)}{formatted}{m.group(2)}",
-        text,
-    )
+    return _replace_numero_expediente_in(text, formatted)
 
 
 def apply_estados(sql: str, estado_eliminado: int | str = 999) -> str:
-    """Inyecta el estado eliminado configurado en ``series.json``.
-
-    Reemplaza el marcador ``{estado_eliminado}`` y, por compatibilidad con
-    plantillas guardadas antes del marcador, cualquier comparación
-    ``estado <> N`` (el único estado que estas consultas excluyen).
-    """
+    """Inyecta el estado eliminado configurado en ``series.json``."""
     value = clean_id(estado_eliminado) or "999"
     text = str(sql).replace("{estado_eliminado}", value)
     return re.sub(
@@ -290,7 +328,7 @@ def apply_estados(sql: str, estado_eliminado: int | str = 999) -> str:
 
 
 def templatize_sql(sql: str) -> str:
-    """Restaura {lote}, {subserie} y {fuds} antes de guardar en series.json."""
+    """Restaura {lote}, {subserie}, {fuds} y {estado_eliminado} antes de guardar en series.json."""
     text = str(sql)
     text = re.sub(
         r"(?i)(\bid_subserie\s*=\s*)\d+",
@@ -312,11 +350,7 @@ def templatize_sql(sql: str) -> str:
         r"\g<1>{lote}",
         text,
     )
-    text = re.sub(
-        r"(?is)(\bnumero_expediente\s+IN\s*\()[^)]*(\))",
-        r"\g<1>{fuds}\g<2>",
-        text,
-    )
+    text = _replace_numero_expediente_in(text, "{fuds}")
     text = re.sub(
         r"(?i)(\bestado\s*<>\s*)\d+",
         r"\g<1>{estado_eliminado}",
@@ -332,13 +366,7 @@ def extract_fuds_from_files(
     documento_path: str | Path | None = None,
     expediente_path: str | Path | None = None,
 ) -> list[str]:
-    """Extrae los números de expediente/FUD desde el export ya cargado en pantalla.
-
-    La fuente depende de ``numero_expediente_origen`` de la subserie: para
-    ``identificacion`` (SRI) se usa ``numero_identificacion`` del export de
-    expediente; para el resto se usa el campo FUD del export de documento y
-    nunca se toma la cédula como número de expediente.
-    """
+    """Extrae los números de expediente/FUD desde el export según las reglas de la subserie."""
     items = list(lotes)
     lote_ids: set[int] = set()
     lote_names: set[str] = set()
@@ -366,15 +394,23 @@ def extract_fuds_from_files(
     num_field = str(rules.get("numero_campo") or fud_field)
     estado_eliminado = to_int(rules.get("estado_eliminado"), 999)
     origen = str(rules.get("numero_expediente_origen") or "fud").strip().lower()
+    tipos_raw = rules.get("numero_documento_tipos") or ()
+    doc_tipos = {clean_id(x) for x in tipos_raw if clean_id(x)}
+
     por_identificacion = origen in {
         "identificacion",
         "cedula",
         "numero_identificacion",
         "número_identificacion",
     }
+    por_doc_tipo = origen in {"documento", "documento_tipo", "tipo_documento"}
+
     if por_identificacion:
         fields = ("numero_identificacion", "numero_expediente", fud_field, num_field)
         rutas = (expediente_path, documento_path)
+    elif por_doc_tipo:
+        fields = (num_field, fud_field, "numero_expediente")
+        rutas = (documento_path, expediente_path)
     else:
         fields = (fud_field, num_field, "numero_expediente")
         rutas = (documento_path, expediente_path)
@@ -407,6 +443,14 @@ def extract_fuds_from_files(
         if resolver.has("estado"):
             st_col = resolver.find("estado")
             df_sub = df_sub[df_sub[st_col].map(to_int) != estado_eliminado]
+
+        # En Órdenes de Pago (documento_tipo), priorizar únicamente los tipos documentales configurados (ej. 305/306)
+        if por_doc_tipo and doc_tipos and resolver.has("codigo_tipo_documental"):
+            t_col = resolver.find("codigo_tipo_documental")
+            typed = df_sub[df_sub[t_col].map(clean_id).isin(doc_tipos)]
+            if not typed.empty:
+                df_sub = typed
+
         sub_res = ColumnResolver(df_sub.reset_index(drop=True), aliases)
         for field in fields:
             if sub_res.has(field):
@@ -424,16 +468,18 @@ def sql_templates_for(
     id_subserie: str | int,
     id_lote: str | int | Iterable[str | int],
     fuds: Iterable[str] | None = None,
+    index_source: str | None = None,
 ) -> dict[str, str]:
     """Plantillas listas para copiar con subserie, lote(s), FUDs y estado eliminado aplicados."""
+    idx_src = normalize_index_source(index_source)
     sub_val = clean_id(id_subserie) or "10"
     lote_ref = next(iter(re.findall(r"\d+", normalize_lotes(id_lote))), "0")
     try:
-        estado = int(settings.merged_rules(sub_val, lote_ref).get("estado_eliminado", 999))
+        estado = int(settings.merged_rules(sub_val, lote_ref, index_source=idx_src).get("estado_eliminado", 999))
     except (TypeError, ValueError):
         estado = 999
     rendered: dict[str, str] = {}
-    for kind, sql in _series_templates(settings, sub_val).items():
+    for kind, sql in _series_templates(settings, sub_val, index_source=idx_src).items():
         step = apply_lote(sql, id_lote, id_subserie=sub_val)
         step = apply_estados(step, estado)
         if kind == "archidhu":
@@ -447,18 +493,21 @@ def save_sql_template(
     kind: str,
     sql: str,
     path: str | Path | None = None,
+    index_source: str | None = None,
 ) -> Path:
     """Guarda una plantilla editada en ``series.json`` restaurando los marcadores dinámicos."""
+    idx_src = normalize_index_source(index_source)
     if kind not in SQL_KINDS:
         raise ValueError(f"Tipo de consulta no válido: {kind}")
     config_path = Path(path or CONFIG_PATH)
     raw: dict[str, Any] = json.loads(config_path.read_text(encoding="utf-8"))
     key = str(id_subserie or "").strip()
     target = raw.setdefault("series", {}).setdefault(key, {}) if key else raw.setdefault("default", {})
-    templates = target.setdefault("sql_templates", {})
+    tpl_key = "sql_templates_indexai" if idx_src == "INDEXAI" else "sql_templates"
+    templates = target.setdefault(tpl_key, {})
     if not isinstance(templates, dict):
         templates = {}
-        target["sql_templates"] = templates
+        target[tpl_key] = templates
     templates[kind] = templatize_sql(sql)
     config_path.write_text(
         json.dumps(raw, ensure_ascii=False, indent=2) + "\n",

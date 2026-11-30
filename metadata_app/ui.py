@@ -153,8 +153,12 @@ class App:
         self.v_buscar_dash = tk.StringVar()
         self.v_filtro_subserie = tk.StringVar(value="Todas")
         self.v_buscar_lote = tk.StringVar()
+        self.v_index_source = tk.StringVar(value="INDEXGO")
         self.v_modo_fud = tk.StringVar(value="todos")
         self.v_consolidar = tk.BooleanVar(value=True)
+        self.v_exportar_sql = tk.BooleanVar(value=False)
+        self.v_archidhu_label = tk.StringVar(value="🔗 Data Archidhu (opcional para cruce):")
+        self._index_btns: dict[str, tk.Button] = {}
         self._fud_filter_btns: dict[str, tk.Button] = {}
 
         self.v_pdf.trace_add("write", self._on_v_pdf_changed)
@@ -749,8 +753,9 @@ class App:
         ).pack(fill="x", pady=(0, 10))
 
         resumen_plantillas = [
-            ("⭐ FUD Inserciones (Subserie 10)", "FUD_INDIVIDUALES_CARGA.xlsx"),
-            ("⭐ FUD Nuevos (Subserie 10)", "FUD_INDIVIDUALES.xlsx"),
+            ("⭐ FUD Inserciones (INDEXGO)", "FUD_INDIVIDUALES_CARGA.xlsx"),
+            ("⭐ FUD Individual (INDEXAI)", "FUD_INDIVIDUALES_INDEXAI.xlsx"),
+            ("⭐ FUD Nuevos (INDEXGO)", "FUD_INDIVIDUALES.xlsx"),
             ("SRI Reparaciones (Subserie 3)", "SRI_REPARACIONES.xlsx"),
             ("Órdenes de Pago (Subserie 9)", "ORDENES_PAGO.xlsx"),
             ("Otras Series / Respaldo", "GENERICA.xlsx"),
@@ -928,14 +933,36 @@ class App:
         left_card = self._card(grid_body, padx=16, pady=14)
         left_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
 
+        left_hdr = tk.Frame(left_card, bg=c["card"])
+        left_hdr.pack(fill="x", pady=(0, 8))
         tk.Label(
-            left_card,
+            left_hdr,
             text="1. Catálogo, Subserie y Lotes",
             bg=c["card"],
             fg=c["primary"],
             font=(FONT_FAMILY, 10, "bold"),
             anchor="w",
-        ).pack(fill="x", pady=(0, 8))
+        ).pack(side="left")
+
+        idx_toggle = tk.Frame(left_hdr, bg=c["card"])
+        idx_toggle.pack(side="right")
+        tk.Label(idx_toggle, text="Origen:", bg=c["card"], fg=c["muted"], font=(FONT_FAMILY, 8, "bold")).pack(side="left", padx=(0, 4))
+        self._index_btns = {}
+        for src_key in ("INDEXGO", "INDEXAI"):
+            b_idx = tk.Button(
+                idx_toggle,
+                text=src_key,
+                command=lambda s=src_key: self._set_index_source(s),
+                bd=0,
+                relief="flat",
+                cursor="hand2",
+                padx=9,
+                pady=2,
+                font=(FONT_FAMILY, 8, "bold"),
+            )
+            b_idx.pack(side="left", padx=2)
+            self._index_btns[src_key] = b_idx
+        self._refresh_index_buttons()
 
         tk.Label(left_card, text="Archivo de Catálogo:", bg=c["card"], fg=c["text"], font=(FONT_FAMILY, 9, "bold"), anchor="w").pack(fill="x")
         cat_row = tk.Frame(left_card, bg=c["card"])
@@ -1033,7 +1060,7 @@ class App:
         self._archivo_moderno(right_card, "📄 Export EXPEDIENTE (DBeaver):", self.v_exp, "file", "Seleccione el export de expedientes")
         self._archivo_moderno(right_card, "📑 Export DOCUMENTO (DBeaver):", self.v_doc, "file", "Seleccione el export de documentos")
         self._selector_carpetas_pdf(right_card)
-        self._archivo_moderno(right_card, "🔗 Data Archidhu (opcional para cruce):", self.v_archidhu, "file", "Seleccione el export de Archidhu")
+        self._archivo_moderno(right_card, self.v_archidhu_label, self.v_archidhu, "file", "Seleccione el export de Archidhu")
         self._archivo_moderno(right_card, "📋 Plantilla Excel del lote:", self.v_plantilla, "file", "Seleccione la plantilla del lote")
         self._archivo_moderno(right_card, "💾 Carpeta de salida:", self.v_salida, "dir", "Seleccione la carpeta de salida")
 
@@ -1072,7 +1099,21 @@ class App:
             cursor="hand2",
             font=(FONT_FAMILY, 8, "bold"),
         )
-        self.chk_consolidar.pack(side="left", padx=(0, 14))
+        self.chk_consolidar.pack(side="left", padx=(0, 10))
+
+        self.chk_sql = tk.Checkbutton(
+            action_card,
+            text="Exportar .sql auxiliar",
+            variable=self.v_exportar_sql,
+            bg=c["card"],
+            fg=c["text"],
+            selectcolor=c["card_alt"],
+            activebackground=c["card"],
+            activeforeground=c["primary"],
+            cursor="hand2",
+            font=(FONT_FAMILY, 8, "bold"),
+        )
+        self.chk_sql.pack(side="left", padx=(0, 14))
 
         prog_box = tk.Frame(action_card, bg=c["card"])
         prog_box.pack(side="left", fill="x", expand=True)
@@ -1548,11 +1589,12 @@ class App:
             pady=7,
         ).pack(side="right")
 
-    def _archivo_moderno(self, parent, label: str, var: tk.StringVar, kind: str, title: str):
+    def _archivo_moderno(self, parent, label: str | tk.StringVar, var: tk.StringVar, kind: str, title: str):
         c = self.colors
         block = tk.Frame(parent, bg=c["card"])
         block.pack(fill="x", pady=3)
-        tk.Label(block, text=label, bg=c["card"], fg=c["text"], font=(FONT_FAMILY, 8, "bold"), anchor="w").pack(fill="x")
+        lbl_kwargs = {"textvariable": label} if isinstance(label, tk.StringVar) else {"text": label}
+        tk.Label(block, bg=c["card"], fg=c["text"], font=(FONT_FAMILY, 8, "bold"), anchor="w", **lbl_kwargs).pack(fill="x")
         row = tk.Frame(block, bg=c["card"])
         row.pack(fill="x", pady=(2, 0))
         self._make_entry(row, var).pack(side="left", fill="x", expand=True, ipady=4)
@@ -1577,7 +1619,7 @@ class App:
         return cmd
 
     def _abrir_sql_dialog(self):
-        """Muestra las consultas SQL reales para Expediente, Documento, Puente de FUDs y Archidhu."""
+        """Muestra las consultas SQL reales para INDEXGO (4 pestañas) o INDEXAI (2 pestañas sin Archidhu)."""
         c = self.colors
         sel = self.cb_subserie.current() if hasattr(self, "cb_subserie") else -1
         if sel < 0 or sel >= len(self.subseries):
@@ -1598,23 +1640,7 @@ class App:
         else:
             lote_resumen = f"{len(chosen_lotes)} lotes seleccionados ({lotes_csv})"
 
-        # Si el usuario ya indicó Export DOCUMENTO o EXPEDIENTE, extraer los FUDs automáticamente para Archidhu
-        auto_fuds: list[str] = []
-        try:
-            auto_fuds = core.extract_fuds_from_files(
-                id_sub,
-                chosen_lotes,
-                documento_path=self.v_doc.get() or None,
-                expediente_path=self.v_exp.get() or None,
-            )
-        except Exception:
-            auto_fuds = []
-
-        try:
-            templates = core.sql_templates_for(id_sub, lotes_csv, fuds=auto_fuds)
-        except Exception as exc:
-            messagebox.showerror("SQL", f"No se pudieron cargar las plantillas:\n{exc}")
-            return
+        v_dlg_idx = tk.StringVar(value=self.v_index_source.get())
 
         win = tk.Toplevel(self.root)
         win.title("Automatización Metadata · Consultas SQL para DBeaver")
@@ -1625,14 +1651,21 @@ class App:
 
         header = tk.Frame(win, bg=c["banner"], padx=18, pady=12)
         header.pack(fill="x")
+        hdr_top = tk.Frame(header, bg=c["banner"])
+        hdr_top.pack(fill="x")
         tk.Label(
-            header,
+            hdr_top,
             text="Consultas SQL listas para DBeaver",
             bg=c["banner"],
             fg="#FFFFFF",
             font=(FONT_FAMILY, 14, "bold"),
             anchor="w",
-        ).pack(fill="x")
+        ).pack(side="left")
+
+        idx_box = tk.Frame(hdr_top, bg=c["banner"])
+        idx_box.pack(side="right")
+        dlg_idx_btns: dict[str, tk.Button] = {}
+
         detalle = f"{sub.get('serie', '')}  |  {sub.get('subserie', '')} (id_subserie={id_sub})  ·  {lote_resumen}"
         tk.Label(
             header,
@@ -1642,9 +1675,10 @@ class App:
             font=(FONT_FAMILY, 9),
             anchor="w",
         ).pack(fill="x")
+        v_subtitulo = tk.StringVar()
         tk.Label(
             header,
-            text="Soporta uno o varios lotes (ej. 32, 33). En la pestaña Archidhu puedes rellenar el IN (...) directamente desde tu export.",
+            textvariable=v_subtitulo,
             bg=c["banner"],
             fg=c["banner_sub"],
             font=(FONT_FAMILY, 8),
@@ -1690,17 +1724,17 @@ class App:
             padx=12,
             pady=4,
         ).pack(side="left")
-        self._make_button(
+        btn_fuds = self._make_button(
             lote_row,
             "⚡ Rellenar IN (...) Archidhu desde Export",
             lambda: rellenar_fuds(),
             kind="secondary",
             padx=12,
             pady=4,
-        ).pack(side="left", padx=(8, 0))
+        )
+        btn_fuds.pack(side="left", padx=(8, 0))
 
-        init_msg = f"✓ {len(auto_fuds)} FUD(s) cargados en Archidhu" if auto_fuds else ""
-        status_var = tk.StringVar(value=init_msg)
+        status_var = tk.StringVar(value="")
         tk.Label(
             lote_row,
             textvariable=status_var,
@@ -1713,57 +1747,110 @@ class App:
         notebook.pack(fill="both", expand=True, padx=14, pady=(0, 8))
         texts: dict[str, tk.Text] = {}
 
-        for kind in core.SQL_KINDS:
-            tab = tk.Frame(notebook, bg=c["card"])
-            notebook.add(tab, text=f"  {core.SQL_LABELS.get(kind, kind.title())}  ")
-            body = tk.Frame(tab, bg=c["card"], padx=10, pady=10)
-            body.pack(fill="both", expand=True)
-            text = tk.Text(
-                body,
-                wrap="none",
-                bg=c["log_bg"],
-                fg=c["log_fg"],
-                insertbackground="#FFFFFF",
-                bd=0,
-                padx=10,
-                pady=8,
-                font=(MONO_FAMILY, 9),
-                undo=True,
-            )
-            yscroll = ttk.Scrollbar(body, orient="vertical", command=text.yview)
-            xscroll = ttk.Scrollbar(body, orient="horizontal", command=text.xview)
-            text.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
-            text.grid(row=0, column=0, sticky="nsew")
-            yscroll.grid(row=0, column=1, sticky="ns")
-            xscroll.grid(row=1, column=0, sticky="ew")
-            body.rowconfigure(0, weight=1)
-            body.columnconfigure(0, weight=1)
-            text.insert("1.0", templates.get(kind, ""))
-            texts[kind] = text
+        def _extract_auto_fuds() -> list[str]:
+            if v_dlg_idx.get() == "INDEXAI":
+                return []
+            try:
+                return core.extract_fuds_from_files(
+                    id_sub,
+                    chosen_lotes,
+                    documento_path=self.v_doc.get() or None,
+                    expediente_path=self.v_exp.get() or None,
+                )
+            except Exception:
+                return []
 
-            btn_row = tk.Frame(tab, bg=c["card"])
-            btn_row.pack(fill="x", padx=10, pady=(0, 10))
-            self._make_button(
-                btn_row,
-                "📋 Copiar consulta",
-                lambda k=kind: copiar(k),
-                kind="primary",
-                padx=14,
-                pady=5,
-            ).pack(side="left")
-            self._make_button(
-                btn_row,
-                "💾 Guardar plantilla",
-                lambda k=kind: guardar(k),
-                kind="secondary",
-                padx=12,
-                pady=5,
-            ).pack(side="left", padx=(8, 0))
+        def rebuild_tabs():
+            idx_src = core.normalize_index_source(v_dlg_idx.get())
+            for k_btn, btn in dlg_idx_btns.items():
+                active = k_btn == idx_src
+                btn.configure(
+                    bg="#FFFFFF" if active else c["banner_accent"],
+                    fg=c["banner"] if active else "#FFFFFF",
+                )
+            if idx_src == "INDEXAI":
+                v_subtitulo.set("Modo INDEXAI: FUD Individual nuevo (solo Expediente y Documento · no requiere Archidhu).")
+                btn_fuds.pack_forget()
+            else:
+                v_subtitulo.set("Modo INDEXGO: soporta uno o varios lotes (ej. 32, 33) y rellenado automático de IN (...) para Archidhu.")
+                if not btn_fuds.winfo_ismapped():
+                    btn_fuds.pack(side="left", padx=(8, 0))
+
+            for tab_id in notebook.tabs():
+                notebook.forget(tab_id)
+            texts.clear()
+
+            auto_fuds = _extract_auto_fuds()
+            cur_lotes = core.normalize_lotes(v_lote.get())
+            templates = core.sql_templates_for(id_sub, cur_lotes, fuds=auto_fuds, index_source=idx_src)
+            status_var.set(f"✓ {len(auto_fuds)} FUD(s) cargados en Archidhu" if auto_fuds else f"Origen activo: {idx_src}")
+
+            for kind in core.sql_kinds_for(idx_src):
+                tab = tk.Frame(notebook, bg=c["card"])
+                notebook.add(tab, text=f"  {core.SQL_LABELS.get(kind, kind.title())}  ")
+                body = tk.Frame(tab, bg=c["card"], padx=10, pady=10)
+                body.pack(fill="both", expand=True)
+                text = tk.Text(
+                    body,
+                    wrap="none",
+                    bg=c["log_bg"],
+                    fg=c["log_fg"],
+                    insertbackground="#FFFFFF",
+                    bd=0,
+                    padx=10,
+                    pady=8,
+                    font=(MONO_FAMILY, 9),
+                    undo=True,
+                )
+                yscroll = ttk.Scrollbar(body, orient="vertical", command=text.yview)
+                xscroll = ttk.Scrollbar(body, orient="horizontal", command=text.xview)
+                text.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
+                text.grid(row=0, column=0, sticky="nsew")
+                yscroll.grid(row=0, column=1, sticky="ns")
+                xscroll.grid(row=1, column=0, sticky="ew")
+                body.rowconfigure(0, weight=1)
+                body.columnconfigure(0, weight=1)
+                text.insert("1.0", templates.get(kind, ""))
+                texts[kind] = text
+
+                btn_row = tk.Frame(tab, bg=c["card"])
+                btn_row.pack(fill="x", padx=10, pady=(0, 10))
+                self._make_button(
+                    btn_row,
+                    "📋 Copiar consulta",
+                    lambda k=kind: copiar(k),
+                    kind="primary",
+                    padx=14,
+                    pady=5,
+                ).pack(side="left")
+                self._make_button(
+                    btn_row,
+                    "💾 Guardar plantilla",
+                    lambda k=kind: guardar(k),
+                    kind="secondary",
+                    padx=12,
+                    pady=5,
+                ).pack(side="left", padx=(8, 0))
+
+        for src_opt in ("INDEXGO", "INDEXAI"):
+            b = tk.Button(
+                idx_box,
+                text=src_opt,
+                command=lambda s=src_opt: (v_dlg_idx.set(s), rebuild_tabs()),
+                bd=0,
+                relief="flat",
+                cursor="hand2",
+                padx=10,
+                pady=4,
+                font=(FONT_FAMILY, 8, "bold"),
+            )
+            b.pack(side="left", padx=2)
+            dlg_idx_btns[src_opt] = b
 
         def aplicar():
             raw_val = v_lote.get().strip()
             normalized = core.normalize_lotes(raw_val)
-            if not raw_val or normalized == "0" and "0" not in raw_val:
+            if not raw_val or (normalized == "0" and "0" not in raw_val):
                 messagebox.showwarning("SQL", "Indique uno o varios números de lote (ej. 56 o 32, 33).", parent=win)
                 return
             v_lote.set(normalized)
@@ -1778,6 +1865,8 @@ class App:
             status_var.set(f"Lote(s) {normalized} aplicado(s)")
 
         def rellenar_fuds():
+            if "archidhu" not in texts:
+                return
             doc_p = self.v_doc.get().strip()
             exp_p = self.v_exp.get().strip()
             if (not doc_p or not os.path.isfile(doc_p)) and (not exp_p or not os.path.isfile(exp_p)):
@@ -1815,7 +1904,7 @@ class App:
             updated_arch = core.apply_fuds(arch_widget.get("1.0", "end-1c"), fuds)
             arch_widget.delete("1.0", "end")
             arch_widget.insert("1.0", updated_arch)
-            notebook.select(list(core.SQL_KINDS).index("archidhu"))
+            notebook.select(list(texts.keys()).index("archidhu"))
             status_var.set(f"✓ {len(fuds)} FUD(s) insertados en Archidhu")
 
         def copiar(kind: str):
@@ -1828,7 +1917,7 @@ class App:
             status_var.set(f"Copiado: {core.SQL_LABELS.get(kind, kind)}")
             self._add_activity(
                 "success",
-                f"Consulta SQL ({core.SQL_LABELS.get(kind, kind)}) copiada",
+                f"Consulta SQL ({v_dlg_idx.get()} · {core.SQL_LABELS.get(kind, kind)}) copiada",
             )
 
         def guardar(kind: str):
@@ -1836,7 +1925,7 @@ class App:
             if not contenido:
                 return
             try:
-                ruta = core.save_sql_template(id_sub, kind, contenido)
+                ruta = core.save_sql_template(id_sub, kind, contenido, index_source=v_dlg_idx.get())
             except Exception as exc:
                 messagebox.showerror(
                     "SQL",
@@ -1844,7 +1933,7 @@ class App:
                     parent=win,
                 )
                 return
-            status_var.set(f"Plantilla guardada ({core.SQL_LABELS.get(kind, kind)})")
+            status_var.set(f"Plantilla guardada ({v_dlg_idx.get()} · {core.SQL_LABELS.get(kind, kind)})")
             self._add_activity(
                 "success",
                 f"Plantilla SQL guardada en {os.path.basename(str(ruta))}",
@@ -1852,15 +1941,17 @@ class App:
 
         def copiar_todo():
             partes = []
-            for kind in core.SQL_KINDS:
+            for kind, widget in texts.items():
                 partes.append(
                     f"-- ===== {core.SQL_LABELS.get(kind, kind).upper()} =====\n"
-                    f"{texts[kind].get('1.0', 'end-1c').strip()}"
+                    f"{widget.get('1.0', 'end-1c').strip()}"
                 )
             self.root.clipboard_clear()
             self.root.clipboard_append("\n\n".join(partes))
             self.root.update_idletasks()
             status_var.set("Copiado: todas las consultas")
+
+        rebuild_tabs()
 
         footer = tk.Frame(win, bg=c["bg"], padx=14, pady=10)
         footer.pack(fill="x")
@@ -1885,6 +1976,28 @@ class App:
         nombre = os.path.basename(self.v_plantilla.get() or "GENERICA.xlsx")
         prefijo = "Manual" if self._plantilla_manual else "Auto"
         self.v_plantilla_modo.set(f"{prefijo}: {nombre}")
+
+    def _refresh_index_buttons(self):
+        c = self.colors
+        cur = core.normalize_index_source(self.v_index_source.get())
+        for key, btn in self._index_btns.items():
+            active = key == cur
+            btn.configure(
+                bg=c["primary"] if active else c["secondary"],
+                fg="#FFFFFF" if active else c["secondary_text"],
+                activebackground=c["primary_hover"] if active else c["secondary_hover"],
+                activeforeground="#FFFFFF" if active else c["secondary_text"],
+            )
+        if cur == "INDEXAI":
+            self.v_archidhu_label.set("🔗 Data Archidhu (no requerido en INDEXAI — no es inserción):")
+        else:
+            self.v_archidhu_label.set("🔗 Data Archidhu (opcional para cruce):")
+
+    def _set_index_source(self, source: str):
+        self.v_index_source.set(core.normalize_index_source(source))
+        self._refresh_index_buttons()
+        if not self._plantilla_manual:
+            self._sync_auto_template_preview()
 
     def _refresh_fud_filter_styles(self):
         c = self.colors
@@ -1943,6 +2056,7 @@ class App:
         )
         modo = self.v_modo_fud.get()
         force_ins = True if modo == "inserciones" else (False if modo == "nuevos" else None)
+        idx_src = core.normalize_index_source(self.v_index_source.get())
         if ref_lote is not None:
             ruta_auto = str(
                 core.load_settings().template_for(
@@ -1950,10 +2064,13 @@ class App:
                     ref_lote.get("id_lote", 0),
                     lote_nombre=str(ref_lote.get("lote_nombre", "")),
                     force_insercion=force_ins if not chosen_indices else None,
+                    index_source=idx_src,
                 )
             )
         else:
-            ruta_auto = str(core.load_settings().template_for(id_sub, 0, force_insercion=force_ins))
+            ruta_auto = str(
+                core.load_settings().template_for(id_sub, 0, force_insercion=force_ins, index_source=idx_src)
+            )
         if os.path.exists(ruta_auto):
             self.v_plantilla.set(os.path.normpath(ruta_auto))
         self._actualizar_badge_plantilla()
@@ -2120,14 +2237,59 @@ class App:
         lote_nombre = str(lote.get("lote_nombre", ""))
         if not id_sub:
             return seleccionada
-        ruta = str(core.load_settings().template_for(id_sub, id_lote, lote_nombre=lote_nombre))
+        idx_src = core.normalize_index_source(self.v_index_source.get())
+        ruta = str(
+            core.load_settings().template_for(
+                id_sub,
+                id_lote,
+                lote_nombre=lote_nombre,
+                index_source=idx_src,
+            )
+        )
         return os.path.normpath(ruta) if os.path.exists(ruta) else seleccionada
+
+    def _detectar_lotes_desde_export(self, exp_path: str) -> list[dict]:
+        """En modo INDEXAI permite detectar lotes directamente desde el Excel de EXPEDIENTE."""
+        sel = self.cb_subserie.current() if hasattr(self, "cb_subserie") else 0
+        id_sub = core.clean_id(self.subseries[sel]["id_subserie"]) if 0 <= sel < len(self.subseries) else "10"
+        try:
+            settings = core.load_settings()
+            df = core.read_table(exp_path, required=set(sum(settings.alias_entrada.values(), [])))
+            res = core.ColumnResolver(df, settings.alias_entrada)
+            detected: list[dict] = []
+            seen: set[tuple[int, str]] = set()
+            has_id = res.has("id_lote")
+            has_name = res.has("lote")
+            id_s = res.series("id_lote") if has_id else None
+            name_s = res.series("lote") if has_name else None
+            for i in range(len(df)):
+                lname = str(name_s.iloc[i]).strip() if name_s is not None else ""
+                lid = core.num(id_s.iloc[i], 0) if id_s is not None else core.num(lname, 0)
+                if not lid and not lname:
+                    continue
+                key = (lid, lname)
+                if key in seen:
+                    continue
+                seen.add(key)
+                detected.append(
+                    {
+                        "id_lote": lid or len(detected) + 1,
+                        "lote_nombre": lname or f"LOTE {lid}",
+                        "id_subserie": id_sub,
+                    }
+                )
+            return detected
+        except Exception:
+            return []
 
     def _generar(self):
         if self.running:
             return
         source_lotes = getattr(self, "_visible_lotes", self.lotes)
         lotes = [source_lotes[i] for i in self.lb_lotes.curselection() if i < len(source_lotes)]
+        idx_src = core.normalize_index_source(self.v_index_source.get())
+        if not lotes and idx_src == "INDEXAI" and self.v_exp.get() and os.path.isfile(self.v_exp.get()):
+            lotes = self._detectar_lotes_desde_export(self.v_exp.get())
         if not lotes:
             messagebox.showwarning("Validación", "Seleccione al menos un lote de la lista.")
             return
@@ -2170,7 +2332,10 @@ class App:
         rango = f"{ids[0]}" if len(ids) == 1 else f"{min(ids)}_{max(ids)}"
         pref = "METADATA_PRELIMINAR" if preliminar else "METADATA"
         subs = {core.clean_id(l.get("id_subserie", "")) for l in lotes}
+        idx_src = core.normalize_index_source(self.v_index_source.get())
         if subs == {"10"}:
+            if idx_src == "INDEXAI":
+                return f"{pref}_FUD_INDIVIDUAL_INDEXAI_LOTE_{rango}.xlsx"
             all_ins = all(core.is_insercion_name(l.get("lote_nombre", "")) for l in lotes)
             all_new = all(not core.is_insercion_name(l.get("lote_nombre", "")) for l in lotes)
             if all_ins:
@@ -2187,14 +2352,17 @@ class App:
             self._fallidos_ultima_corrida = []
             active_pdfs = list(pdf_folders) if pdf_folders is not None else list(self.pdf_dirs)
             es_preliminar = len(active_pdfs) == 0
+            idx_src = core.normalize_index_source(self.v_index_source.get())
+            exportar_sql = bool(self.v_exportar_sql.get()) and idx_src != "INDEXAI"
             consolidar_salida = bool(self.v_consolidar.get() and len(lotes) > 1)
             cons_name = self._nombre_consolidado(lotes, preliminar=es_preliminar) if consolidar_salida else ""
 
             if es_preliminar:
+                archivos_txt = "Metadata, Observaciones y SQL auxiliar" if exportar_sql else "únicamente los 2 archivos (Metadata + Observaciones)"
                 self.q.put(
                     (
                         "log",
-                        "ℹ️ MODO PRELIMINAR: Sin carpetas PDF seleccionadas. Se generarán Metadata, Observaciones y el SQL auxiliar, sin SIZE/CRC32.",
+                        f"ℹ️ MODO PRELIMINAR [{idx_src}]: Sin carpetas PDF seleccionadas. Se generarán {archivos_txt} sin SIZE/CRC32.",
                     )
                 )
             # Instancia única de MetadataGenerator: comparte en caché exports DBeaver, Archidhu, catálogo y PDFs/CRC32
@@ -2221,6 +2389,7 @@ class App:
                         f"=== Lote {id_lote} ({lote.get('lote_nombre')}) [{modo_tag}] | Plantilla: {os.path.basename(plantilla)} ===",
                     )
                 )
+                sub_hint = core.num(lote.get("id_subserie"), 10)
                 req = core.GenerationRequest(
                     expediente_path=self.v_exp.get(),
                     documento_path=self.v_doc.get(),
@@ -2228,10 +2397,13 @@ class App:
                     pdf_root=active_pdfs if active_pdfs else None,
                     template_path=plantilla,
                     output_path=salida_individual,
-                    archidhu_path=self.v_archidhu.get() or None,
+                    archidhu_path=(None if idx_src == "INDEXAI" else (self.v_archidhu.get() or None)),
                     catalog_path=self.v_catalogo.get(),
                     write_files=not consolidar_salida,
-                    write_sql=True,
+                    write_sql=exportar_sql,
+                    index_source=idx_src,
+                    id_subserie_hint=sub_hint,
+                    lote_nombre_override=str(lote.get("lote_nombre", "")) if idx_src == "INDEXAI" else "",
                 )
                 try:
                     result_obj = generator.generate(req)
@@ -2272,7 +2444,7 @@ class App:
                     raw_results,
                     cons_out,
                     template_path=tpl_override,
-                    write_sql=True,
+                    write_sql=exportar_sql,
                 )
                 cons_sql_line = (
                     f"★ 3) SQL auxiliar: {cons_obj.sql_path}\n" if cons_obj.sql_path else ""
@@ -2323,8 +2495,10 @@ class App:
                     self.btn_generar.configure(state="normal")
                     self.v_progreso_pct.set("100%")
                     base_lotes = [g for g in payload if not g.get("es_consolidado")]
+                    cons_items = [g for g in payload if g.get("es_consolidado")]
+                    written_items = cons_items if cons_items else base_lotes
                     n_lotes = len(base_lotes)
-                    n_archivos = sum(2 + (1 if g.get("sql") else 0) for g in payload)
+                    n_archivos = sum(2 + (1 if g.get("sql") else 0) for g in written_items)
                     fallidos = list(getattr(self, "_fallidos_ultima_corrida", []))
                     sufijo = f" · {len(fallidos)} fallido(s)" if fallidos else ""
                     self.lbl_estado.configure(
@@ -2389,9 +2563,10 @@ class App:
         extra_txt = " + 1 libro consolidado" if has_cons else ""
         hay_sql = any(g.get("sql") for g in generados)
         sql_txt = " Incluye el SQL auxiliar de verificación." if hay_sql else ""
+        archivos_prelim = "Metadata, Observaciones y SQL auxiliar" if hay_sql else "únicamente 2 archivos (Metadata + Observaciones)"
         detalle_modal = (
             f"Validación preliminar de {len(base_items)} lote(s){extra_txt} ({total_exp:,} expedientes). "
-            "Se generaron Metadata, Observaciones y SQL auxiliar, sin SIZE/CRC32. Cuando valide las observaciones, agregue las carpetas PDF para calcular SIZE y CRC32."
+            f"Se generaron {archivos_prelim}, sin SIZE/CRC32. Cuando valide las observaciones, agregue las carpetas PDF para calcular SIZE y CRC32."
             if es_prelim
             else f"Se procesaron {len(base_items)} lote(s){extra_txt} ({total_exp:,} expedientes) con SIZE y CRC32 finales.{sql_txt}"
         )
@@ -2708,12 +2883,13 @@ class App:
                 continue
             seen.add(id_sub)
             if id_sub == "10":
-                for force_ins, suffix_lbl, rank_key in (
-                    (True, "FUD INDIVIDUALES (INSERCIONES)", -2),
-                    (False, "FUD INDIVIDUALES (NUEVOS)", -1),
+                for force_ins, idx_mode, suffix_lbl, rank_key in (
+                    (True, "INDEXGO", "FUD INDIVIDUALES (INSERCIONES · INDEXGO)", -3),
+                    (False, "INDEXAI", "FUD INDIVIDUALES (INDEXAI · SIN ARCHIDHU)", -2),
+                    (False, "INDEXGO", "FUD INDIVIDUALES (NUEVOS · INDEXGO)", -1),
                 ):
-                    merged = settings.merged_rules(id_sub, 0, force_insercion=force_ins)
-                    tpl = settings.template_for(id_sub, 0, force_insercion=force_ins).name
+                    merged = settings.merged_rules(id_sub, 0, force_insercion=force_ins, index_source=idx_mode)
+                    tpl = settings.template_for(id_sub, 0, force_insercion=force_ins, index_source=idx_mode).name
                     codigo = str(merged.get("codigo_subserie") or core.clean_id(r.get("subserie_codigo", "")) or "N/A")
                     estilo = str(merged.get("ruta_archivo_style", "auto"))
                     cruza = "SÍ" if merged.get("cruzar_archidhu", True) else "NO"

@@ -43,8 +43,8 @@ class Rules:
     sql_tabla: str = "uariv_concordia.dbo.fud_individual"
 
     @classmethod
-    def from_settings(cls, settings: Settings, lote: LoteInfo) -> "Rules":
-        data = settings.merged_rules(lote.id_subserie, lote.id_lote, lote_nombre=lote.lote_nombre)
+    def from_settings(cls, settings: Settings, lote: LoteInfo, index_source: str | None = None) -> "Rules":
+        data = settings.merged_rules(lote.id_subserie, lote.id_lote, lote_nombre=lote.lote_nombre, index_source=index_source)
         origen = str(data.get("numero_expediente_origen", "fud")).strip().lower()
         if origen in {"documento", "documento_tipo", "tipo_documento"}:
             origen = "documento_tipo"

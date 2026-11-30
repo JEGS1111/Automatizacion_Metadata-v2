@@ -15,7 +15,7 @@ def _project_prefix(lote: LoteInfo, rules: Rules) -> str:
         return path_segment(rules.prefijo_ruta)
     if lote.ruta_salida:
         last = path_segment(lote.ruta_salida.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1])
-        if last and last.upper() not in {"EXPORTADOS", "INDEXGO", "SALIDAS"}:
+        if last and last.upper() not in {"EXPORTADOS", "EXPORTADOR", "INDEXGO", "INDEXAI", "SALIDAS"}:
             return last
     return path_segment(rules.proyecto or lote.proyecto_nombre or lote.subserie_alias)
 

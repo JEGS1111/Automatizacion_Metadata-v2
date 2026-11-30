@@ -16,16 +16,20 @@ import pandas as pd
 
 from archidhu_meta import (
     SQL_KINDS,
+    SQL_KINDS_INDEXAI,
     SQL_LABELS,
     GenerationRequest,
     GenerationResult,
     MetadataGenerator,
+    apply_estados,
     apply_fuds,
     apply_lote,
     extract_fuds_from_files as _extract_fuds_from_files,
     load_settings,
+    normalize_index_source,
     normalize_lotes,
     save_sql_template as _save_sql_template,
+    sql_kinds_for,
     sql_templates_for as _sql_templates_for,
 )
 from archidhu_meta.archidhu import ArchidhuIndex, load_archidhu as _load_archidhu
@@ -61,10 +65,13 @@ __all__ = [
     "MetadataGenerator",
     "PdfIndex",
     "SQL_KINDS",
+    "SQL_KINDS_INDEXAI",
     "SQL_LABELS",
+    "apply_estados",
     "apply_fuds",
     "apply_lote",
     "extract_fuds_from_files",
+    "normalize_index_source",
     "normalize_lotes",
     "build_catalog",
     "clean_id",
@@ -89,6 +96,7 @@ __all__ = [
     "save_sql_template",
     "short_lote_name",
     "split_pdf_roots",
+    "sql_kinds_for",
     "sql_templates_for",
     "txt",
     "write_with_template",
@@ -108,9 +116,16 @@ def sql_templates_for(
     id_lote: str | int | Iterable[str | int],
     fuds: Iterable[str] | None = None,
     config_path: str | Path | None = None,
+    index_source: str | None = None,
 ) -> dict[str, str]:
-    """Plantillas SQL (expediente/documento/puente/Archidhu) con el lote y FUDs aplicados."""
-    return _sql_templates_for(load_settings(config_path), id_subserie, id_lote, fuds=fuds)
+    """Plantillas SQL con el lote, subserie, plataforma INDEX y FUDs aplicados."""
+    return _sql_templates_for(
+        load_settings(config_path),
+        id_subserie,
+        id_lote,
+        fuds=fuds,
+        index_source=index_source,
+    )
 
 
 def extract_fuds_from_files(
@@ -135,9 +150,10 @@ def save_sql_template(
     kind: str,
     sql: str,
     config_path: str | Path | None = None,
+    index_source: str | None = None,
 ) -> Path:
-    """Guarda una plantilla SQL editada para una subserie."""
-    return _save_sql_template(id_subserie, kind, sql, path=config_path)
+    """Guarda una plantilla SQL editada para una subserie y plataforma INDEX."""
+    return _save_sql_template(id_subserie, kind, sql, path=config_path, index_source=index_source)
 
 
 def load_catalog(path: str | Path | None = None) -> pd.DataFrame:
@@ -269,6 +285,10 @@ def generate(
     output_path: str = "",
     archidhu_path: str | None = None,
     catalog_path: str | None = None,
+    write_sql: bool = False,
+    index_source: str = "INDEXGO",
+    id_subserie_hint: int | None = None,
+    lote_nombre_override: str = "",
     log=print,
 ) -> dict[str, Any]:
     """Mantiene la firma antigua y devuelve un diccionario equivalente."""
@@ -281,7 +301,10 @@ def generate(
         output_path=output_path,
         archidhu_path=archidhu_path,
         catalog_path=catalog_path,
-        write_sql=True,
+        write_sql=write_sql,
+        index_source=index_source,
+        id_subserie_hint=id_subserie_hint,
+        lote_nombre_override=lote_nombre_override,
     )
     result = MetadataGenerator(settings=load_settings(), log=log).generate(request)
     return _result_to_dict(result)
@@ -297,6 +320,9 @@ def generate_many(
     archidhu_path: str | None = None,
     catalog_path: str | None = None,
     consolidated_path: str | None = None,
+    write_sql: bool = False,
+    index_source: str = "INDEXGO",
+    id_subserie_hint: int | None = None,
     log=print,
 ) -> list[dict[str, Any]]:
     """Genera varios lotes reutilizando catálogo, exports, Archidhu y el índice de PDFs."""
@@ -316,14 +342,16 @@ def generate_many(
             archidhu_path=archidhu_path,
             catalog_path=catalog_path,
             write_files=not only_consolidated,
-            write_sql=True,
+            write_sql=write_sql,
+            index_source=index_source,
+            id_subserie_hint=id_subserie_hint,
         )
         for id_lote in id_lotes
     ]
     gen = MetadataGenerator(settings=load_settings(), log=log)
     results = gen.generate_many(requests)
     if only_consolidated and results:
-        cons_res = gen.consolidate(results, consolidated_path, template_path=template_path, write_sql=True)
+        cons_res = gen.consolidate(results, consolidated_path, template_path=template_path, write_sql=write_sql)
         return [_result_to_dict(cons_res)]
     return [_result_to_dict(r) for r in results]
 

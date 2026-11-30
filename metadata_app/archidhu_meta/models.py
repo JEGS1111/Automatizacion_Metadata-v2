@@ -97,6 +97,9 @@ class GenerationRequest:
     catalog_path: str | None = None
     write_files: bool = True
     write_sql: bool = False
+    index_source: str = "INDEXGO"
+    id_subserie_hint: int | None = None
+    lote_nombre_override: str = ""
 
 
 @dataclass

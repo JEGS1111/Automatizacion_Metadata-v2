@@ -13,7 +13,7 @@ import pandas as pd
 
 from .archidhu import ArchidhuIndex, load_archidhu, person_name_from_archidhu
 from .catalog import find_lote, load_catalog
-from .config import Settings, load_settings
+from .config import Settings, load_settings, normalize_index_source
 from .dates import parse_date
 from .io import ColumnResolver, detect_template_style, read_table, write_with_template
 from .models import (
@@ -272,21 +272,75 @@ class MetadataGenerator:
     # ------------------------------------------------------------------
     # Un lote
     # ------------------------------------------------------------------
+    def _resolve_lote_info(self, catalog: pd.DataFrame, request: GenerationRequest, idx_src: str) -> LoteInfo:
+        try:
+            lote = find_lote(catalog, request.id_lote)
+            if idx_src == "INDEXAI" and request.lote_nombre_override:
+                return LoteInfo(
+                    id_lote=lote.id_lote,
+                    lote_nombre=clean(request.lote_nombre_override) or lote.lote_nombre,
+                    id_subserie=int(request.id_subserie_hint or lote.id_subserie),
+                    subserie_codigo=lote.subserie_codigo,
+                    subserie_nombre=lote.subserie_nombre,
+                    subserie_alias=lote.subserie_alias,
+                    serie_nombre=lote.serie_nombre,
+                    proyecto_nombre=lote.proyecto_nombre,
+                    estructura_exportacion=lote.estructura_exportacion,
+                    ruta_salida=lote.ruta_salida,
+                )
+            return lote
+        except ValueError:
+            if idx_src != "INDEXAI" and request.id_subserie_hint is None:
+                raise
+            sub_id = int(request.id_subserie_hint or 10)
+            sub_rows = catalog[catalog["id_subserie"].map(to_int) == sub_id]
+            if not sub_rows.empty:
+                r = sub_rows.iloc[0]
+                sub_cod = clean(r.get("subserie_codigo")) or ("187" if sub_id == 10 else "")
+                sub_nom = clean(r.get("subserie_nombre")) or "FUD INDIVIDUALES"
+                sub_alias = clean(r.get("subserie_alias")) or sub_nom
+                ser_nom = clean(r.get("serie_nombre")) or "HISTORIALES DE VICTIMAS"
+                proy_nom = clean(r.get("proyecto_nombre")) or sub_nom
+                est = clean(r.get("estructura_exportacion"))
+                rsal = clean(r.get("ruta_salida"))
+            else:
+                sub_cod = "187" if sub_id == 10 else ""
+                sub_nom = "FUD INDIVIDUALES"
+                sub_alias = sub_nom
+                ser_nom = "HISTORIALES DE VICTIMAS"
+                proy_nom = sub_nom
+                est = ""
+                rsal = ""
+            lote_nom = clean(request.lote_nombre_override) or f"LOTE {request.id_lote}"
+            return LoteInfo(
+                id_lote=int(request.id_lote),
+                lote_nombre=lote_nom,
+                id_subserie=sub_id,
+                subserie_codigo=sub_cod,
+                subserie_nombre=sub_nom,
+                subserie_alias=sub_alias,
+                serie_nombre=ser_nom,
+                proyecto_nombre=proy_nom,
+                estructura_exportacion=est,
+                ruta_salida=rsal,
+            )
+
     def _generate_one(self, request: GenerationRequest) -> GenerationResult:
+        idx_src = normalize_index_source(request.index_source)
         catalog = self._catalog(request.catalog_path)
-        lote = find_lote(catalog, request.id_lote)
-        rules = Rules.from_settings(self.settings, lote)
+        lote = self._resolve_lote_info(catalog, request, idx_src)
+        rules = Rules.from_settings(self.settings, lote, index_source=idx_src)
         qa = QACollector(request.id_lote)
         aliases_in = self.settings.alias_entrada
         aliases_out = self.settings.alias_salida
 
         pdf_dirs = split_pdf_roots(request.pdf_root)
         is_preliminar = len(pdf_dirs) == 0
-        modalidad = "INSERCIONES" if rules.insercion else "NUEVOS"
+        modalidad = "INDEXAI" if idx_src == "INDEXAI" else ("INSERCIONES" if rules.insercion else "NUEVOS")
         fase_lbl = "PRELIMINAR SIN CRC" if is_preliminar else "FINAL CON CRC32"
         self.log(
             f"Lote {lote.id_lote} | {lote.lote_nombre} | Subserie {lote.id_subserie} "
-            f"{lote.subserie_nombre} [{modalidad} · {fase_lbl}]"
+            f"{lote.subserie_nombre} [{idx_src} · {modalidad} · {fase_lbl}]"
         )
 
         required_input = set(sum(aliases_in.values(), []))
@@ -310,7 +364,7 @@ class MetadataGenerator:
             doc = doc[doc[doc_exp_col].map(clean_id).isin(valid_ids)].copy()
 
         exp_states = self._states_by_expediente(exp, exp_resolver, exp_id_col)
-        self._warn_unexpected_states(exp_states, rules, qa)
+        self._warn_unexpected_states_df(exp, exp_resolver, exp_id_col, None, rules, qa, "expediente")
         exp = self._remove_eliminated_expedientes(exp, exp_resolver, exp_id_col, qa, rules)
         if exp.empty:
             raise ValueError(
@@ -319,6 +373,7 @@ class MetadataGenerator:
         if not doc.empty:
             doc = doc[doc[doc_exp_col].map(clean_id).isin(set(exp[exp_id_col].map(clean_id)))].copy()
 
+        self._warn_unexpected_states_df(doc, doc_resolver, doc_exp_col, doc_id_col, rules, qa, "documento")
         doc = self._remove_eliminated_documents(doc, doc_resolver, doc_exp_col, doc_id_col, qa, rules)
         doc = self._filter_without_route(
             doc,
@@ -356,7 +411,7 @@ class MetadataGenerator:
         template_path = str(
             request.template_path
             if request.template_path
-            else self.settings.template_for(lote.id_subserie, lote.id_lote, lote_nombre=lote.lote_nombre)
+            else self.settings.template_for(lote.id_subserie, lote.id_lote, lote_nombre=lote.lote_nombre, index_source=idx_src)
         )
         if not Path(template_path).exists():
             raise FileNotFoundError(f"No existe la plantilla: {template_path}")
@@ -451,18 +506,14 @@ class MetadataGenerator:
     def _warn_unexpected_states(
         self, exp_states: dict[str, int], rules: Rules, qa: QACollector
     ) -> None:
-        """Reporta estados que no están en la configuración de la subserie.
-
-        No descarta las filas: solo deja constancia para que el usuario revise
-        si el catálogo de estados cambió.
-        """
+        """Compatibilidad: reporta estados fuera de los configurados."""
         allowed = (
             set(rules.estados_validos)
             | set(rules.estados_sin_ruta)
             | {int(rules.estado_eliminado)}
         )
         for exp_id, state in exp_states.items():
-            if state and state not in allowed:
+            if state not in allowed:
                 qa.add(
                     ESTADO_NO_ESPERADO,
                     exp_id,
@@ -471,6 +522,43 @@ class MetadataGenerator:
                         f"{sorted(allowed)}"
                     ),
                     valor=state,
+                )
+
+    def _warn_unexpected_states_df(
+        self,
+        df: pd.DataFrame,
+        resolver: ColumnResolver,
+        exp_col: str,
+        doc_col: str | None,
+        rules: Rules,
+        qa: QACollector,
+        entidad: str,
+    ) -> None:
+        """Audita estados inesperados (incluyendo 0 o texto no numérico) en expediente y documento."""
+        estado_col = resolver.find("estado")
+        if not estado_col or df.empty:
+            return
+        allowed = (
+            set(rules.estados_validos)
+            | set(rules.estados_sin_ruta)
+            | {int(rules.estado_eliminado)}
+        )
+        for _, row in df.iterrows():
+            raw = clean(row.get(estado_col, ""))
+            if not raw:
+                continue
+            is_numeric = bool(re.fullmatch(r"-?\d+(?:\.0+)?", raw))
+            val_int = to_int(raw, default=-1) if is_numeric else None
+            if val_int is None or val_int not in allowed:
+                qa.add(
+                    ESTADO_NO_ESPERADO,
+                    row.get(exp_col, ""),
+                    row.get(doc_col, "") if doc_col else "",
+                    descripcion=(
+                        f"{entidad} con estado {raw!r} fuera de los estados configurados "
+                        f"{sorted(allowed)}"
+                    ),
+                    valor=raw,
                 )
 
     def _remove_eliminated_expedientes(
@@ -742,14 +830,20 @@ class MetadataGenerator:
                     descripcion="folios o páginas en cero",
                     valor=f"{total_folios} folios / {total_paginas} páginas",
                 )
-            elif total_paginas % total_folios != 0 or total_paginas // total_folios not in allowed:
-                qa.add(
-                    RATIO_FOLIO_PAGINA,
-                    row["_id_exp"],
-                    row["_id_doc"],
-                    descripcion=f"relación folio/página fuera de {sorted(allowed)}",
-                    valor=f"{total_folios} folios / {total_paginas} páginas",
-                )
+            else:
+                min_ratio = min(allowed) if allowed else 1
+                max_ratio = max(allowed) if allowed else 2
+                if total_paginas < min_ratio * total_folios or total_paginas > max_ratio * total_folios:
+                    qa.add(
+                        RATIO_FOLIO_PAGINA,
+                        row["_id_exp"],
+                        row["_id_doc"],
+                        descripcion=(
+                            f"relación folio/página fuera del rango físico "
+                            f"({min_ratio}x-{max_ratio}x por folio)"
+                        ),
+                        valor=f"{total_folios} folios / {total_paginas} páginas",
+                    )
             doc.at[idx, "_total_folios"] = total_folios
             doc.at[idx, "_total_paginas"] = total_paginas
 
@@ -1104,7 +1198,12 @@ class MetadataGenerator:
                 or self._first_numeric_contact(group)
             )
             nombre = self._build_name(number, identificacion, exp_row, exp_resolver, record, rules)
-            if qa is not None and not self._has_person_name(nombre, number, identificacion):
+            has_local_name_cols = exp_resolver.has("nombres") or exp_resolver.has("apellidos")
+            if (
+                qa is not None
+                and (rules.cruzar_archidhu or has_local_name_cols)
+                and not self._has_person_name(nombre, number, identificacion)
+            ):
                 qa.add(
                     SIN_NOMBRE_PERSONA,
                     exp_id,
@@ -1370,8 +1469,11 @@ class MetadataGenerator:
     @staticmethod
     def _write_sql_table(path: Path, numbers: dict[str, str], table: str) -> None:
         unique = sorted({clean(value) for value in numbers.values() if clean(value)})
-        escaped = [value.replace("'", "''") for value in unique]
-        body = ",\n".join(f"'{value}'" for value in escaped)
+        if unique:
+            escaped = [value.replace("'", "''") for value in unique]
+            body = ",\n".join(f"'{value}'" for value in escaped)
+        else:
+            body = "NULL  /* sin numeros de expediente */"
         sql = (
             "WITH DocumentosUnicos AS (\n"
             "    SELECT fi.*,\n"
