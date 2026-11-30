@@ -30,6 +30,7 @@ from .qa import (
     CRC_DIFERENTE,
     CRC_INVALIDO,
     DOCUMENTO_ELIMINADO,
+    ESTADO_NO_ESPERADO,
     EXPEDIENTE_ELIMINADO,
     FECHA_DEPURADA,
     FECHA_RELLENADA_OTRO_EXPEDIENTE,
@@ -133,7 +134,7 @@ class MetadataGenerator:
         template_path: str | Path | None = None,
         write_sql: bool = False,
     ) -> GenerationResult:
-        """Unifica varios lotes ya procesados en 2 únicos archivos: Metadata y Observaciones QA."""
+        """Unifica varios lotes ya procesados en un único entregable: Metadata, Observaciones QA y, si se pide, SQL auxiliar."""
         if not results:
             raise ValueError("No hay resultados para consolidar")
 
@@ -309,13 +310,16 @@ class MetadataGenerator:
             doc = doc[doc[doc_exp_col].map(clean_id).isin(valid_ids)].copy()
 
         exp_states = self._states_by_expediente(exp, exp_resolver, exp_id_col)
-        exp = self._remove_eliminated_expedientes(exp, exp_resolver, exp_id_col, qa)
+        self._warn_unexpected_states(exp_states, rules, qa)
+        exp = self._remove_eliminated_expedientes(exp, exp_resolver, exp_id_col, qa, rules)
         if exp.empty:
-            raise ValueError("No quedaron expedientes válidos después de excluir estado 999")
+            raise ValueError(
+                f"No quedaron expedientes válidos después de excluir estado {rules.estado_eliminado}"
+            )
         if not doc.empty:
             doc = doc[doc[doc_exp_col].map(clean_id).isin(set(exp[exp_id_col].map(clean_id)))].copy()
 
-        doc = self._remove_eliminated_documents(doc, doc_resolver, doc_exp_col, doc_id_col, qa)
+        doc = self._remove_eliminated_documents(doc, doc_resolver, doc_exp_col, doc_id_col, qa, rules)
         doc = self._filter_without_route(
             doc,
             doc_resolver,
@@ -428,6 +432,10 @@ class MetadataGenerator:
             self.log(f"Filtrado por LOTE='{lote.lote_nombre}': {label} {before} -> {len(filtered)}")
             return filtered
 
+        self.log(
+            f"AVISO: {label}: el export no trae ID_LOTE ni un LOTE reconocible; "
+            f"se procesarán las {len(df)} filas completas para el lote {id_lote}"
+        )
         return df.copy()
 
     def _states_by_expediente(
@@ -440,15 +448,50 @@ class MetadataGenerator:
             for _, row in exp.iterrows()
         }
 
+    def _warn_unexpected_states(
+        self, exp_states: dict[str, int], rules: Rules, qa: QACollector
+    ) -> None:
+        """Reporta estados que no están en la configuración de la subserie.
+
+        No descarta las filas: solo deja constancia para que el usuario revise
+        si el catálogo de estados cambió.
+        """
+        allowed = (
+            set(rules.estados_validos)
+            | set(rules.estados_sin_ruta)
+            | {int(rules.estado_eliminado)}
+        )
+        for exp_id, state in exp_states.items():
+            if state and state not in allowed:
+                qa.add(
+                    ESTADO_NO_ESPERADO,
+                    exp_id,
+                    descripcion=(
+                        f"estado {state} fuera de los estados configurados "
+                        f"{sorted(allowed)}"
+                    ),
+                    valor=state,
+                )
+
     def _remove_eliminated_expedientes(
-        self, exp: pd.DataFrame, resolver: ColumnResolver, exp_id_col: str, qa: QACollector
+        self,
+        exp: pd.DataFrame,
+        resolver: ColumnResolver,
+        exp_id_col: str,
+        qa: QACollector,
+        rules: Rules,
     ) -> pd.DataFrame:
         if not resolver.has("estado"):
             return exp
+        eliminated = int(rules.estado_eliminado)
         states = exp[resolver.find("estado")].map(to_int)
-        for _, row in exp[states == 999].iterrows():
-            qa.add(EXPEDIENTE_ELIMINADO, row.get(exp_id_col), descripcion="expediente con estado 999")
-        return exp[states != 999].copy()
+        for _, row in exp[states == eliminated].iterrows():
+            qa.add(
+                EXPEDIENTE_ELIMINADO,
+                row.get(exp_id_col),
+                descripcion=f"expediente con estado {eliminated}",
+            )
+        return exp[states != eliminated].copy()
 
     def _remove_eliminated_documents(
         self,
@@ -457,18 +500,20 @@ class MetadataGenerator:
         doc_exp_col: str,
         doc_id_col: str | None,
         qa: QACollector,
+        rules: Rules,
     ) -> pd.DataFrame:
         if not resolver.has("estado"):
             return doc
+        eliminated = int(rules.estado_eliminado)
         states = doc[resolver.find("estado")].map(to_int)
-        for _, row in doc[states == 999].iterrows():
+        for _, row in doc[states == eliminated].iterrows():
             qa.add(
                 DOCUMENTO_ELIMINADO,
                 row.get(doc_exp_col),
                 row.get(doc_id_col or "", ""),
-                descripcion="documento con estado 999",
+                descripcion=f"documento con estado {eliminated}",
             )
-        return doc[states != 999].copy()
+        return doc[states != eliminated].copy()
 
     def _filter_without_route(
         self,

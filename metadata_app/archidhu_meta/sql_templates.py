@@ -35,7 +35,7 @@ WITH FechasDocumentos AS (
     FROM documento d
     INNER JOIN expediente e_fd ON e_fd.id = d.id_expediente
     WHERE d.fecha_documento IS NOT NULL
-      AND d.estado <> 999
+      AND d.estado <> {estado_eliminado}
       AND e_fd.id_lote IN ({lote})
     GROUP BY d.id_expediente
 )
@@ -49,6 +49,12 @@ SELECT
     'CARPETA' AS UNIDAD_CONSERVACION,
     s.codigo AS CODIGO_SUBSERIE,
     s.nombre AS NOMBRE_SUBSERIE,
+    -- Nombres e identificación del expediente. Si tu tabla `expediente` no
+    -- tiene estas columnas, elimina las 3 líneas siguientes: el nombre se
+    -- tomará del export de Archidhu y, si tampoco existe, quedará en QA.
+    e.nombres AS NOMBRES,
+    e.apellidos AS APELLIDOS,
+    e.numero_identificacion AS NUMERO_IDENTIFICACION,
     fud_correcto.fud AS NUMERO_EXPEDIENTE,
     fd.FECHA_APERTURA,
     fd.FECHA_CIERRE,
@@ -82,7 +88,7 @@ OUTER APPLY (
     SELECT TOP 1 d.campo_4 AS fud
     FROM documento d
     WHERE d.id_expediente = e.id
-      AND d.estado <> 999
+      AND d.estado <> {estado_eliminado}
       AND d.campo_4 IS NOT NULL
       AND d.campo_4 <> ''
     GROUP BY d.campo_4
@@ -90,7 +96,7 @@ OUTER APPLY (
 ) fud_correcto
 WHERE l.id_subserie = {subserie}
   AND e.id_lote IN ({lote})
-  AND e.estado <> 999;
+  AND e.estado <> {estado_eliminado};
 """,
     "documento": """-- DOCUMENTO · Basada en tu consulta real de base de datos
 SELECT
@@ -140,8 +146,8 @@ INNER JOIN documento d ON e.id = d.id_expediente
 INNER JOIN lote l ON e.id_lote = l.id
 INNER JOIN tipologia t ON d.id_tipo_documental = t.id
 WHERE e.id_lote IN ({lote})
-  AND e.estado <> 999
-  AND d.estado <> 999;
+  AND e.estado <> {estado_eliminado}
+  AND d.estado <> {estado_eliminado};
 """,
     "fuds_puente": """-- PASO PUENTE OPCIONAL (BD Captura) · Genera los FUDs con comillas para pegar en Archidhu
 SELECT DISTINCT
@@ -149,8 +155,8 @@ SELECT DISTINCT
 FROM expediente e
 INNER JOIN documento d ON e.id = d.id_expediente
 WHERE e.id_lote IN ({lote})
-  AND e.estado <> 999
-  AND d.estado <> 999
+  AND e.estado <> {estado_eliminado}
+  AND d.estado <> {estado_eliminado}
   AND d.campo_4 IS NOT NULL
   AND LTRIM(RTRIM(d.campo_4)) <> ''
 ORDER BY 1;
@@ -251,7 +257,10 @@ def apply_fuds(sql: str, fuds: Iterable[str]) -> str:
     """Inyecta una lista de números de expediente dentro del IN (...) de Archidhu."""
     unique = sorted({clean(x) for x in fuds if clean(x)})
     if not unique:
-        return str(sql).replace("{fuds}", "")
+        return str(sql).replace(
+            "{fuds}",
+            "NULL  /* sin FUDs: usa 'Rellenar IN (...) desde Export' antes de ejecutar */",
+        )
     escaped = [val.replace("'", "''") for val in unique]
     formatted = "\n        " + ",\n        ".join(f"'{val}'" for val in escaped) + "\n    "
     text = str(sql)
@@ -260,6 +269,22 @@ def apply_fuds(sql: str, fuds: Iterable[str]) -> str:
     return re.sub(
         r"(?is)(\bnumero_expediente\s+IN\s*\()[^)]*(\))",
         lambda m: f"{m.group(1)}{formatted}{m.group(2)}",
+        text,
+    )
+
+
+def apply_estados(sql: str, estado_eliminado: int | str = 999) -> str:
+    """Inyecta el estado eliminado configurado en ``series.json``.
+
+    Reemplaza el marcador ``{estado_eliminado}`` y, por compatibilidad con
+    plantillas guardadas antes del marcador, cualquier comparación
+    ``estado <> N`` (el único estado que estas consultas excluyen).
+    """
+    value = clean_id(estado_eliminado) or "999"
+    text = str(sql).replace("{estado_eliminado}", value)
+    return re.sub(
+        r"(?i)(\bestado\s*<>\s*)\d+",
+        lambda m: f"{m.group(1)}{value}",
         text,
     )
 
@@ -292,6 +317,11 @@ def templatize_sql(sql: str) -> str:
         r"\g<1>{fuds}\g<2>",
         text,
     )
+    text = re.sub(
+        r"(?i)(\bestado\s*<>\s*)\d+",
+        r"\g<1>{estado_eliminado}",
+        text,
+    )
     return text
 
 
@@ -302,10 +332,18 @@ def extract_fuds_from_files(
     documento_path: str | Path | None = None,
     expediente_path: str | Path | None = None,
 ) -> list[str]:
-    """Extrae los números de expediente/FUD desde el export ya cargado en pantalla."""
+    """Extrae los números de expediente/FUD desde el export ya cargado en pantalla.
+
+    La fuente depende de ``numero_expediente_origen`` de la subserie: para
+    ``identificacion`` (SRI) se usa ``numero_identificacion`` del export de
+    expediente; para el resto se usa el campo FUD del export de documento y
+    nunca se toma la cédula como número de expediente.
+    """
+    items = list(lotes)
     lote_ids: set[int] = set()
     lote_names: set[str] = set()
-    for item in lotes:
+    lote_name_ref: str | None = None
+    for item in items:
         if isinstance(item, dict):
             lid = to_int(item.get("id_lote"), 0)
             if lid:
@@ -314,14 +352,33 @@ def extract_fuds_from_files(
             if lname:
                 lote_names.add(norm(lname))
                 lote_names.add(norm(short_lote_name(lname)))
+                if lote_name_ref is None:
+                    lote_name_ref = lname
         else:
             lid = to_int(item, 0)
             if lid:
                 lote_ids.add(lid)
 
-    rules = settings.merged_rules(id_subserie, next(iter(lote_ids), 0))
+    rules = settings.merged_rules(
+        id_subserie, next(iter(lote_ids), 0), lote_nombre=lote_name_ref
+    )
     fud_field = str(rules.get("fud_campo") or "campo_4")
     num_field = str(rules.get("numero_campo") or fud_field)
+    estado_eliminado = to_int(rules.get("estado_eliminado"), 999)
+    origen = str(rules.get("numero_expediente_origen") or "fud").strip().lower()
+    por_identificacion = origen in {
+        "identificacion",
+        "cedula",
+        "numero_identificacion",
+        "número_identificacion",
+    }
+    if por_identificacion:
+        fields = ("numero_identificacion", "numero_expediente", fud_field, num_field)
+        rutas = (expediente_path, documento_path)
+    else:
+        fields = (fud_field, num_field, "numero_expediente")
+        rutas = (documento_path, expediente_path)
+    fields = tuple(dict.fromkeys(field for field in fields if field))
     aliases = settings.alias_entrada
     required = set(sum(aliases.values(), []))
 
@@ -341,7 +398,7 @@ def extract_fuds_from_files(
         return df
 
     found: set[str] = set()
-    for candidate_path in (documento_path, expediente_path):
+    for candidate_path in rutas:
         if not candidate_path or not Path(candidate_path).is_file():
             continue
         df = read_table(candidate_path, required=required)
@@ -349,9 +406,9 @@ def extract_fuds_from_files(
         df_sub = _filter_df(df, resolver)
         if resolver.has("estado"):
             st_col = resolver.find("estado")
-            df_sub = df_sub[df_sub[st_col].map(to_int) != 999]
+            df_sub = df_sub[df_sub[st_col].map(to_int) != estado_eliminado]
         sub_res = ColumnResolver(df_sub.reset_index(drop=True), aliases)
-        for field in (fud_field, num_field, "numero_expediente", "numero_identificacion"):
+        for field in fields:
             if sub_res.has(field):
                 vals = [clean(v) for v in sub_res.series(field) if clean(v)]
                 if vals:
@@ -368,11 +425,17 @@ def sql_templates_for(
     id_lote: str | int | Iterable[str | int],
     fuds: Iterable[str] | None = None,
 ) -> dict[str, str]:
-    """Plantillas listas para copiar con subserie, lote(s) y FUDs aplicados."""
+    """Plantillas listas para copiar con subserie, lote(s), FUDs y estado eliminado aplicados."""
     sub_val = clean_id(id_subserie) or "10"
+    lote_ref = next(iter(re.findall(r"\d+", normalize_lotes(id_lote))), "0")
+    try:
+        estado = int(settings.merged_rules(sub_val, lote_ref).get("estado_eliminado", 999))
+    except (TypeError, ValueError):
+        estado = 999
     rendered: dict[str, str] = {}
     for kind, sql in _series_templates(settings, sub_val).items():
         step = apply_lote(sql, id_lote, id_subserie=sub_val)
+        step = apply_estados(step, estado)
         if kind == "archidhu":
             step = apply_fuds(step, fuds or ())
         rendered[kind] = step

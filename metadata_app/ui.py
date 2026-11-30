@@ -2183,6 +2183,8 @@ class App:
         try:
             generados = []
             raw_results = []
+            fallidos: list[str] = []
+            self._fallidos_ultima_corrida = []
             active_pdfs = list(pdf_folders) if pdf_folders is not None else list(self.pdf_dirs)
             es_preliminar = len(active_pdfs) == 0
             consolidar_salida = bool(self.v_consolidar.get() and len(lotes) > 1)
@@ -2192,7 +2194,7 @@ class App:
                 self.q.put(
                     (
                         "log",
-                        "ℹ️ MODO PRELIMINAR: Sin carpetas PDF seleccionadas. Se generarán únicamente los 2 archivos (Metadata + Observaciones) sin SIZE/CRC32.",
+                        "ℹ️ MODO PRELIMINAR: Sin carpetas PDF seleccionadas. Se generarán Metadata, Observaciones y el SQL auxiliar, sin SIZE/CRC32.",
                     )
                 )
             # Instancia única de MetadataGenerator: comparte en caché exports DBeaver, Archidhu, catálogo y PDFs/CRC32
@@ -2201,7 +2203,11 @@ class App:
                 log=lambda msg: self.q.put(("log", msg)),
             )
             for lote in lotes:
-                id_lote = int(float(str(lote.get("id_lote"))))
+                try:
+                    id_lote = int(float(str(lote.get("id_lote"))))
+                except (TypeError, ValueError):
+                    fallidos.append(f"Lote con ID inválido: {lote.get('id_lote')!r}")
+                    continue
                 plantilla = self._plantilla_para(lote)
                 pref_lote = "METADATA_PRELIMINAR_LOTE" if es_preliminar else "METADATA_LOTE"
                 salida_individual = os.path.join(
@@ -2225,9 +2231,15 @@ class App:
                     archidhu_path=self.v_archidhu.get() or None,
                     catalog_path=self.v_catalogo.get(),
                     write_files=not consolidar_salida,
-                    write_sql=False,
+                    write_sql=True,
                 )
-                result_obj = generator.generate(req)
+                try:
+                    result_obj = generator.generate(req)
+                except Exception as exc:
+                    fallidos.append(f"Lote {id_lote}: {exc}")
+                    self.q.put(("log", f"✗ Lote {id_lote} falló: {exc}"))
+                    self.q.put(("step", 3))
+                    continue
                 raw_results.append(result_obj)
                 stats_dict = result_obj.stats.to_dict()
                 if consolidar_salida and cons_name:
@@ -2238,46 +2250,58 @@ class App:
                 res = {
                     "metadata": str(result_obj.metadata_path),
                     "qa": str(result_obj.qa_path),
-                    "sql": "",
+                    "sql": str(result_obj.sql_path) if result_obj.sql_path else "",
                     "stats": stats_dict,
                     "preliminar": es_preliminar,
                 }
                 generados.append(res)
                 if not consolidar_salida:
+                    sql_line = f"\n  SQL auxiliar: {res['sql']}" if res["sql"] else ""
                     self.q.put(
                         (
                             "log",
-                            f"✓ Metadata: {res['metadata']}\n  Observaciones: {res['qa']}\n",
+                            f"✓ Metadata: {res['metadata']}\n  Observaciones: {res['qa']}{sql_line}\n",
                         )
                     )
 
             if consolidar_salida and raw_results:
                 cons_out = os.path.join(self.v_salida.get(), cons_name)
                 tpl_override = self.v_plantilla.get() if self._plantilla_manual else None
-                self.q.put(("log", f"=== Consolidando {len(raw_results)} lotes en 2 únicos archivos finales ==="))
+                self.q.put(("log", f"=== Consolidando {len(raw_results)} lotes en archivos finales ==="))
                 cons_obj = generator.consolidate(
                     raw_results,
                     cons_out,
                     template_path=tpl_override,
-                    write_sql=False,
+                    write_sql=True,
+                )
+                cons_sql_line = (
+                    f"★ 3) SQL auxiliar: {cons_obj.sql_path}\n" if cons_obj.sql_path else ""
                 )
                 self.q.put(
                     (
                         "log",
                         f"★ 1) Metadata cruzada: {cons_obj.metadata_path}\n"
-                        f"★ 2) Observaciones QA: {cons_obj.qa_path}\n",
+                        f"★ 2) Observaciones QA: {cons_obj.qa_path}\n"
+                        f"{cons_sql_line}",
                     )
                 )
                 generados.append(
                     {
                         "metadata": str(cons_obj.metadata_path),
                         "qa": str(cons_obj.qa_path),
-                        "sql": "",
+                        "sql": str(cons_obj.sql_path) if cons_obj.sql_path else "",
                         "stats": cons_obj.stats.to_dict(),
                         "preliminar": es_preliminar,
                         "es_consolidado": True,
                     }
                 )
+            self._fallidos_ultima_corrida = fallidos
+            if fallidos:
+                resumen = " | ".join(fallidos)
+                self.q.put(("log", f"Proceso terminado con {len(fallidos)} error(es): {resumen}"))
+                if not generados:
+                    self.q.put(("error", resumen))
+                    return
             self.q.put(("done", generados))
         except Exception:
             self.q.put(("error", traceback.format_exc()))
@@ -2300,11 +2324,16 @@ class App:
                     self.v_progreso_pct.set("100%")
                     base_lotes = [g for g in payload if not g.get("es_consolidado")]
                     n_lotes = len(base_lotes)
-                    n_archivos = 2 if any(g.get("es_consolidado") for g in payload) else n_lotes * 2
+                    n_archivos = sum(2 + (1 if g.get("sql") else 0) for g in payload)
+                    fallidos = list(getattr(self, "_fallidos_ultima_corrida", []))
+                    sufijo = f" · {len(fallidos)} fallido(s)" if fallidos else ""
                     self.lbl_estado.configure(
-                        text=f"Completado: {n_lotes} lote(s) · {n_archivos} archivos generados"
+                        text=f"Completado: {n_lotes} lote(s) · {n_archivos} archivos generados{sufijo}"
                     )
-                    self._add_activity("success", f"Metadata generada ({n_lotes} lote(s) · {n_archivos} archivos)")
+                    self._add_activity(
+                        "warn" if fallidos else "success",
+                        f"Metadata generada ({n_lotes} lote(s) · {n_archivos} archivos){sufijo}",
+                    )
                     self._cargar_dashboard()
                     self._refresh_home_metrics()
                     self._mostrar_modal_exito(payload)
@@ -2323,6 +2352,7 @@ class App:
     # Modal minimalista estilo "Proceso Completado"
     def _mostrar_modal_exito(self, generados: list[dict]):
         c = self.colors
+        fallidos = list(getattr(self, "_fallidos_ultima_corrida", []))
         win = tk.Toplevel(self.root)
         win.title("Automatización Metadata · Proceso Completado")
         win.configure(bg=c["card"])
@@ -2330,7 +2360,7 @@ class App:
         win.transient(self.root)
         win.grab_set()
 
-        w, h = 420, 310
+        w, h = 420, 330 + (72 if fallidos else 0)
         x = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
         y = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 2
         win.geometry(f"{w}x{h}+{max(x, 40)}+{max(y, 40)}")
@@ -2357,11 +2387,13 @@ class App:
         has_cons = any(g.get("es_consolidado") for g in generados)
         total_exp = sum(int(g["stats"].get("expedientes", 0)) for g in base_items)
         extra_txt = " + 1 libro consolidado" if has_cons else ""
+        hay_sql = any(g.get("sql") for g in generados)
+        sql_txt = " Incluye el SQL auxiliar de verificación." if hay_sql else ""
         detalle_modal = (
             f"Validación preliminar de {len(base_items)} lote(s){extra_txt} ({total_exp:,} expedientes). "
-            "Se generaron únicamente 2 archivos (Metadata cruzada + Observaciones). Cuando valide las observaciones, agregue las carpetas PDF para calcular SIZE y CRC32."
+            "Se generaron Metadata, Observaciones y SQL auxiliar, sin SIZE/CRC32. Cuando valide las observaciones, agregue las carpetas PDF para calcular SIZE y CRC32."
             if es_prelim
-            else f"Se procesaron {len(base_items)} lote(s){extra_txt} ({total_exp:,} expedientes) con SIZE y CRC32 finales."
+            else f"Se procesaron {len(base_items)} lote(s){extra_txt} ({total_exp:,} expedientes) con SIZE y CRC32 finales.{sql_txt}"
         )
         tk.Label(
             body,
@@ -2371,6 +2403,20 @@ class App:
             font=(FONT_FAMILY, 9),
             wraplength=370,
         ).pack(pady=(6, 16))
+
+        if fallidos:
+            resumen_fallos = "\n".join(fallidos[:3])
+            if len(fallidos) > 3:
+                resumen_fallos += f"\n… y {len(fallidos) - 3} más (ver consola)"
+            tk.Label(
+                body,
+                text=f"⚠ {len(fallidos)} lote(s) con error:\n{resumen_fallos}",
+                bg=c["card"],
+                fg=c["warning"],
+                font=(FONT_FAMILY, 8),
+                wraplength=370,
+                justify="left",
+            ).pack(pady=(0, 8))
 
         btns = tk.Frame(body, bg=c["card"])
         btns.pack()

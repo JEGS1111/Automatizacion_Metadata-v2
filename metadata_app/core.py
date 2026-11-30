@@ -281,6 +281,7 @@ def generate(
         output_path=output_path,
         archidhu_path=archidhu_path,
         catalog_path=catalog_path,
+        write_sql=True,
     )
     result = MetadataGenerator(settings=load_settings(), log=log).generate(request)
     return _result_to_dict(result)
@@ -315,14 +316,14 @@ def generate_many(
             archidhu_path=archidhu_path,
             catalog_path=catalog_path,
             write_files=not only_consolidated,
-            write_sql=False,
+            write_sql=True,
         )
         for id_lote in id_lotes
     ]
     gen = MetadataGenerator(settings=load_settings(), log=log)
     results = gen.generate_many(requests)
     if only_consolidated and results:
-        cons_res = gen.consolidate(results, consolidated_path, template_path=template_path, write_sql=False)
+        cons_res = gen.consolidate(results, consolidated_path, template_path=template_path, write_sql=True)
         return [_result_to_dict(cons_res)]
     return [_result_to_dict(r) for r in results]
 
