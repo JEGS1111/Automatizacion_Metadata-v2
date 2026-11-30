@@ -1,0 +1,511 @@
+{
+  "version": 1,
+  "_comentario": "Los defaults aplican a todas las series; cada subserie puede sobreescribirlos.",
+  "default": {
+    "estados_validos": [
+      3,
+      4
+    ],
+    "estados_sin_ruta": [
+      1,
+      2
+    ],
+    "estado_eliminado": 999,
+    "fud_campo": "campo_4",
+    "fud_metodo": "mas_repetido",
+    "fud_empate": "primero_por_id",
+    "fecha_anio_minimo": 2001,
+    "ratio_folio_pagina_permitido": [
+      1,
+      2,
+      3
+    ],
+    "ruta_archivo_style": "auto",
+    "descripcion_campos": [
+      "observaciones",
+      "campo_2",
+      "campo_3"
+    ],
+    "id_documento_archidhu": "",
+    "crc_como_texto": true,
+    "preferir_nombre_archidhu": false,
+    "cruzar_archidhu": true,
+    "codigo_subserie": "",
+    "numero_campo": "campo_4",
+    "sql_tabla": "uariv_concordia.dbo.fud_individual",
+    "plantilla": "GENERICA.xlsx",
+    "volumen_sep": " DE ",
+    "ubicacion_vacia": false,
+    "pos_doc_vacio": false,
+    "lote_corto": false,
+    "prefijo_ruta_completa": "",
+    "sql_templates": {
+      "expediente": "-- EXPEDIENTE · Basada en tu consulta real de base de datos\nWITH FechasDocumentos AS (\n    SELECT\n        d.id_expediente,\n        MIN(d.fecha_documento) AS FECHA_APERTURA,\n        MAX(d.fecha_documento) AS FECHA_CIERRE\n    FROM documento d\n    INNER JOIN expediente e_fd ON e_fd.id = d.id_expediente\n    WHERE d.fecha_documento IS NOT NULL\n      AND d.estado <> 999\n      AND e_fd.id_lote IN ({lote})\n    GROUP BY d.id_expediente\n)\nSELECT\n    e.id,\n    'NUEVO REGISTRO' AS TIPO_MIGRACION,\n    'GESTION' AS FASE_ARCHIVO,\n    'FISICO' AS SOPORTE_EXPEDIENTE,\n    'ACTIVO' AS ESTADO_EXPEDIENTE,\n    'ALTA' AS FRECUENCIA_CONSULTA,\n    'CARPETA' AS UNIDAD_CONSERVACION,\n    s.codigo AS CODIGO_SUBSERIE,\n    s.nombre AS NOMBRE_SUBSERIE,\n    fud_correcto.fud AS NUMERO_EXPEDIENTE,\n    fd.FECHA_APERTURA,\n    fd.FECHA_CIERRE,\n    '' AS NOMBRE_EXPEDIENTE,\n    '' AS UBICACION_EXPEDIENTE,\n    '' AS TOTAL_FOLIOS,\n    '' AS TOTAL_PAGINAS,\n    '' AS NOTAS_EXPEDIENTE,\n    CONCAT(e.tomo_inicial, ' - ', e.tomo_final) AS VOLUMEN,\n    e.nombre_caja AS NUMERO_CAJA,\n    e.nro_carpeta AS NUMERO_CARPETA,\n    '' AS GEO_BODEGA,\n    '' AS GEO_CUERPO,\n    '' AS GEO_TORRE,\n    '' AS GEO_PISO,\n    '' AS REPOSITORIO,\n    l.nombre AS LOTE,\n    e.int_caja AS INT_CAJA,\n    e.nro_carpeta AS INT_CARPETA,\n    '' AS POS_DOC,\n    '' AS ID_ARCHIDHU,\n    e.id_lote AS ID_LOTE,\n    e.estado AS ESTADO,\n    e.tomo_inicial,\n    e.tomo_final\nFROM expediente e\nINNER JOIN lote l ON e.id_lote = l.id\nINNER JOIN subserie s ON l.id_subserie = s.id\nLEFT JOIN FechasDocumentos fd ON e.id = fd.id_expediente\nOUTER APPLY (\n    SELECT TOP 1 d.campo_4 AS fud\n    FROM documento d\n    WHERE d.id_expediente = e.id\n      AND d.estado <> 999\n      AND d.campo_4 IS NOT NULL\n      AND d.campo_4 <> ''\n    GROUP BY d.campo_4\n    ORDER BY COUNT(*) DESC, MIN(d.id) ASC\n) fud_correcto\nWHERE l.id_subserie = {subserie}\n  AND e.id_lote IN ({lote})\n  AND e.estado <> 999;\n",
+      "documento": "-- DOCUMENTO · Basada en tu consulta real de base de datos\nSELECT\n    e.id AS ID_EXPEDIENTE,\n    d.id AS ID_DOCUMENTO,\n    '' AS NOMBRE_EXPEDIENTE,\n    CONCAT_WS(\n        ' - ',\n        NULLIF(LTRIM(RTRIM(d.observaciones)), ''),\n        NULLIF(LTRIM(RTRIM(d.campo_2)), ''),\n        NULLIF(LTRIM(RTRIM(d.campo_3)), '')\n    ) AS DESCRIPCION_DOCUMENTO,\n    t.codigo AS CODIGO_TIPO_DOCUMENTAL,\n    t.alias AS DESCRIPCION_TIPO_DOCUMENTAL,\n    d.ruta_exportado AS RUTA_ARCHIVO,\n    '' AS NOMBRE_ARCHIVO,\n    '' AS RUTA_COMPLETA,\n    '' AS ORDEN_DOCUMENTO,\n    '' AS SIZE_ARCHIVO,\n    '' AS FORMATO_ARCHIVO,\n    '' AS CRC_ARCHIVO,\n    '' AS ORIGEN_DOCUMENTO,\n    '' AS SOPORTE_DOCUMENTO,\n    '' AS ESTADO_DOCUMENTO,\n    '' AS TOTAL_FOLIOS,\n    d.folio_final AS FOLIO_FINAL,\n    d.folio_inicial AS FOLIO_INICIAL,\n    '' AS TOTAL_PAGINAS,\n    d.pagina_inicial AS PAGINA_INICIAL,\n    d.pagina_final AS PAGINAS_FINAL,\n    d.fecha_documento AS 'FECHA_DOCUMENTO(YYYY-MM-DD)',\n    '' AS TIPO_MIGRACION,\n    e.int_caja AS INT_CAJA,\n    e.nro_carpeta AS INT_CARPETA,\n    l.nombre AS LOTE,\n    '' AS ID_DOCUMENTO_ARCHIDHU,\n    e.id_lote AS ID_LOTE,\n    d.estado AS ESTADO,\n    d.observaciones,\n    d.campo_1,\n    d.campo_2,\n    d.campo_3,\n    d.campo_4,\n    d.campo_5\nFROM expediente e\nINNER JOIN documento d ON e.id = d.id_expediente\nINNER JOIN lote l ON e.id_lote = l.id\nINNER JOIN tipologia t ON d.id_tipo_documental = t.id\nWHERE e.id_lote IN ({lote})\n  AND e.estado <> 999\n  AND d.estado <> 999;\n",
+      "fuds_puente": "-- PASO PUENTE OPCIONAL (BD Captura) · Genera los FUDs con comillas para pegar en Archidhu\nSELECT DISTINCT\n    CONCAT(CHAR(39), LTRIM(RTRIM(d.campo_4)), CHAR(39), ',') AS FUD_PARA_ARCHIDHU\nFROM expediente e\nINNER JOIN documento d ON e.id = d.id_expediente\nWHERE e.id_lote IN ({lote})\n  AND e.estado <> 999\n  AND d.estado <> 999\n  AND d.campo_4 IS NOT NULL\n  AND LTRIM(RTRIM(d.campo_4)) <> ''\nORDER BY 1;\n",
+      "archidhu": "-- ARCHIDHU · Pega los FUDs en IN (...) o pulsa 'Rellenar IN (...) desde Export'\nWITH DocumentosUnicos AS (\n    SELECT\n        fi.*,\n        -- Lo ideal sería cambiar el ORDER BY por una fecha o ID (ej. ORDER BY fecha_creacion DESC)\n        ROW_NUMBER() OVER (\n            PARTITION BY numero_expediente\n            ORDER BY numero_expediente\n        ) AS numero_fila\n    FROM uariv_concordia.dbo.fud_individual AS fi\n    WHERE numero_expediente IN ({fuds})\n)\nSELECT *\nFROM DocumentosUnicos\nWHERE numero_fila = 1;\n"
+    }
+  },
+  "series": {
+    "10": {
+      "nombre": "FUD INDIVIDUALES",
+      "proyecto": "FUD INDIVIDUALES",
+      "ruta_archivo_style": "auto",
+      "plantilla": "FUD_INDIVIDUALES.xlsx",
+      "nombre_expediente_formato": "numero_identificacion_nombres",
+      "preferir_nombre_archidhu": true,
+      "lote_corto": true,
+      "descripcion_campos": [
+        "observaciones",
+        "campo_2",
+        "campo_3"
+      ],
+      "insercion": false,
+      "cruzar_archidhu": true,
+      "id_documento_archidhu": "",
+      "volumen_sep": " DE ",
+      "modo_insercion": {
+        "plantilla": "FUD_INDIVIDUALES_CARGA.xlsx",
+        "insercion": true,
+        "cruzar_archidhu": true,
+        "id_documento_archidhu": "",
+        "volumen_sep": " - ",
+        "ubicacion_vacia": true,
+        "pos_doc_vacio": true,
+        "lote_corto": true,
+        "prefijo_ruta": "FUD INDIVIDUAL INSERCIONES",
+        "prefijo_ruta_completa": "FUD INDIVIDUAL INSERCIONES",
+        "ruta_archivo_style": "carpeta"
+      }
+    },
+    "3": {
+      "nombre": "INSERCIONES SRI REPARACIONES",
+      "proyecto": "SRI REPARACIONES",
+      "ruta_archivo_style": "custom",
+      "ruta_archivo_formato": "{proyecto}/{lote}/{numero_caja}/{numero_carpeta}/{numero_expediente}/{archivo}",
+      "plantilla": "SRI_REPARACIONES.xlsx",
+      "numero_expediente_origen": "identificacion",
+      "nombre_expediente_formato": "nombres_apellidos",
+      "preferir_nombre_archidhu": false,
+      "descripcion_campos": [
+        "campo_1",
+        "campo_2",
+        "campo_3"
+      ],
+      "insercion": true,
+      "cruzar_archidhu": true
+    },
+    "9": {
+      "nombre": "ORDENES DE PAGO",
+      "proyecto": "ORDENES DE PAGO",
+      "ruta_archivo_style": "custom",
+      "ruta_archivo_formato": "{proyecto}/{lote}/{int_caja}/{int_carpeta}/{orden}/{archivo}",
+      "plantilla": "ORDENES_PAGO.xlsx",
+      "numero_expediente_origen": "documento_tipo",
+      "numero_documento_tipos": [
+        "305",
+        "306"
+      ],
+      "numero_campo": "campo_4",
+      "nombre_expediente_formato": "numero_nombres_identificacion",
+      "preferir_nombre_archidhu": false,
+      "codigo_subserie": "N/A",
+      "descripcion_campos": [
+        "campo_4",
+        "campo_5",
+        "observaciones"
+      ],
+      "insercion": false,
+      "cruzar_archidhu": true
+    },
+    "11": {
+      "nombre": "DONACIONES BIENES",
+      "proyecto": "DONACIONES BIENES",
+      "ruta_archivo_style": "auto",
+      "plantilla": "GENERICA.xlsx",
+      "descripcion_campos": [
+        "campo_1",
+        "campo_2",
+        "campo_3"
+      ],
+      "insercion": false
+    },
+    "12": {
+      "nombre": "FUD COLECTIVO",
+      "proyecto": "FUD COLECTIVO",
+      "ruta_archivo_style": "auto",
+      "plantilla": "GENERICA.xlsx",
+      "insercion": true
+    },
+    "13": {
+      "nombre": "FUD MASIVO",
+      "proyecto": "FUD MASIVO",
+      "ruta_archivo_style": "auto",
+      "plantilla": "GENERICA.xlsx",
+      "insercion": false
+    },
+    "17": {
+      "nombre": "BIENES INMUEBLES",
+      "proyecto": "BIENES INMUEBLES",
+      "ruta_archivo_style": "auto",
+      "plantilla": "GENERICA.xlsx",
+      "insercion": false
+    }
+  },
+  "alias_entrada": {
+    "id_expediente": [
+      "ID_EXPEDIENTE",
+      "ID_CARPETA",
+      "ID",
+      "id"
+    ],
+    "id_documento": [
+      "ID_DOCUMENTO",
+      "id"
+    ],
+    "numero_expediente": [
+      "NUMERO_EXPEDIENTE",
+      "NUMERO_FUD",
+      "FUD"
+    ],
+    "nombre_expediente": [
+      "NOMBRE_EXPEDIENTE",
+      "nombre_expediente"
+    ],
+    "descripcion_documento": [
+      "DESCRIPCION_DOCUMENTO"
+    ],
+    "codigo_tipo_documental": [
+      "CODIGO_TIPO_DOCUMENTAL"
+    ],
+    "descripcion_tipo_documental": [
+      "DESCRIPCION_TIPO_DOCUMENTAL",
+      "TIPOLOGIA_DOCUMENTAL"
+    ],
+    "ruta_exportado": [
+      "RUTA_EXPORTADO",
+      "RUTA_ARCHIVO",
+      "ruta_exportado"
+    ],
+    "ruta_archivo": [
+      "RUTA_ARCHIVO",
+      "RUTA_EXPORTADO"
+    ],
+    "nombre_archivo": [
+      "NOMBRE_ARCHIVO"
+    ],
+    "orden_documento": [
+      "ORDEN_DOCUMENTO",
+      "POS_EXP",
+      "POS_DOC"
+    ],
+    "size_archivo": [
+      "SIZE_ARCHIVO"
+    ],
+    "formato_archivo": [
+      "FORMATO_ARCHIVO"
+    ],
+    "crc_archivo": [
+      "CRC_ARCHIVO"
+    ],
+    "origen_documento": [
+      "ORIGEN_DOCUMENTO"
+    ],
+    "soporte_documento": [
+      "SOPORTE_DOCUMENTO"
+    ],
+    "estado_documento": [
+      "ESTADO_DOCUMENTO"
+    ],
+    "total_folios": [
+      "TOTAL_FOLIOS"
+    ],
+    "folio_inicial": [
+      "FOLIO_INICIAL"
+    ],
+    "folio_final": [
+      "FOLIO_FINAL"
+    ],
+    "total_paginas": [
+      "TOTAL_PAGINAS"
+    ],
+    "pagina_inicial": [
+      "PAGINA_INICIAL"
+    ],
+    "paginas_final": [
+      "PAGINAS_FINAL",
+      "PAGINA_FINAL"
+    ],
+    "fecha_documento": [
+      "FECHA_DOCUMENTO(YYYY-MM-DD)",
+      "FECHA_DOCUMENTO",
+      "fecha_documento"
+    ],
+    "tipo_migracion": [
+      "TIPO_MIGRACION"
+    ],
+    "int_caja": [
+      "INT_CAJA"
+    ],
+    "int_carpeta": [
+      "INT_CARPETA"
+    ],
+    "lote": [
+      "LOTE",
+      "DESCRIPCION_LOTE"
+    ],
+    "id_archidhu": [
+      "ID_ARCHIDHU",
+      "ID_ARCHIDHU_EXPEDIENTE",
+      "ID_EXPEDIENTE_ARCHIDHU",
+      "id_archidhu"
+    ],
+    "id_subserie_archidhu": [
+      "ID_SUBSERIE_ARCHIDHU",
+      "ID_SUBSERIE_Archidhu",
+      "SUBSERIE_ARCHIDU",
+      "SUBSERIE_CODIGO"
+    ],
+    "id_documento_archidhu": [
+      "ID_DOCUMENTO_ARCHIDHU"
+    ],
+    "nombre_declarante": [
+      "NOMBRE_DECLARANTE",
+      "nombre_declarante",
+      "NOMBRES",
+      "APELLIDOS"
+    ],
+    "pos_doc": [
+      "POS_DOC",
+      "POS_EXP"
+    ],
+    "observaciones": [
+      "OBSERVACIONES",
+      "observacion"
+    ],
+    "identificacion": [
+      "NUMERO_IDENTIFICACION",
+      "IDENTIFICACION",
+      "NUMERO_DE_IDENTIFICACION"
+    ],
+    "nombres": [
+      "NOMBRES",
+      "ASIGNADO_NOMBRES"
+    ],
+    "apellidos": [
+      "APELLIDOS",
+      "ASIGNADO_APELLIDOS"
+    ],
+    "numero_identificacion": [
+      "NUMERO_IDENTIFICACION",
+      "IDENTIFICACION"
+    ],
+    "nombre_caja": [
+      "NUMERO_CAJA",
+      "nombre_caja",
+      "CAJA"
+    ],
+    "numero_carpeta": [
+      "NUMERO_CARPETA",
+      "nro_carpeta",
+      "CARPETA",
+      "carpeta"
+    ],
+    "id_lote": [
+      "ID_LOTE",
+      "id_lote"
+    ],
+    "estado": [
+      "ESTADO",
+      "estado"
+    ],
+    "volumen": [
+      "VOLUMEN",
+      "volumen"
+    ]
+  },
+  "alias_salida": {
+    "id_expediente": [
+      "ID",
+      "ID_EXPEDIENTE"
+    ],
+    "id_documento": [
+      "ID_DOCUMENTO"
+    ],
+    "id_carpeta": [
+      "ID_CARPETA",
+      "ID_EXPEDIENTE"
+    ],
+    "numero_expediente": [
+      "NUMERO_EXPEDIENTE"
+    ],
+    "nombre_expediente": [
+      "NOMBRE_EXPEDIENTE"
+    ],
+    "descripcion_documento": [
+      "DESCRIPCION_DOCUMENTO"
+    ],
+    "codigo_tipo_documental": [
+      "CODIGO_TIPO_DOCUMENTAL"
+    ],
+    "descripcion_tipo_documental": [
+      "DESCRIPCION_TIPO_DOCUMENTAL"
+    ],
+    "ruta_archivo": [
+      "RUTA_ARCHIVO"
+    ],
+    "nombre_archivo": [
+      "NOMBRE_ARCHIVO"
+    ],
+    "ruta_completa": [
+      "RUTA_COMPLETA"
+    ],
+    "orden_documento": [
+      "ORDEN_DOCUMENTO"
+    ],
+    "size_archivo": [
+      "SIZE_ARCHIVO"
+    ],
+    "formato_archivo": [
+      "FORMATO_ARCHIVO"
+    ],
+    "crc_archivo": [
+      "CRC_ARCHIVO"
+    ],
+    "origen_documento": [
+      "ORIGEN_DOCUMENTO"
+    ],
+    "soporte_documento": [
+      "SOPORTE_DOCUMENTO"
+    ],
+    "estado_documento": [
+      "ESTADO_DOCUMENTO"
+    ],
+    "total_folios": [
+      "TOTAL_FOLIOS"
+    ],
+    "folio_inicial": [
+      "FOLIO_INICIAL"
+    ],
+    "folio_final": [
+      "FOLIO_FINAL"
+    ],
+    "total_paginas": [
+      "TOTAL_PAGINAS",
+      "TOTAL_PAGUINAS"
+    ],
+    "pagina_inicial": [
+      "PAGINA_INICIAL"
+    ],
+    "paginas_final": [
+      "PAGINAS_FINAL"
+    ],
+    "fecha_documento": [
+      "FECHA_DOCUMENTO(YYYY-MM-DD)"
+    ],
+    "tipo_migracion": [
+      "TIPO_MIGRACION"
+    ],
+    "int_caja": [
+      "INT_CAJA"
+    ],
+    "int_carpeta": [
+      "INT_CARPETA"
+    ],
+    "lote": [
+      "LOTE"
+    ],
+    "pos_exp": [
+      "POS_EXP"
+    ],
+    "pos_doc": [
+      "POS_DOC"
+    ],
+    "id_archidhu": [
+      "ID_ARCHIDHU",
+      "ID_ARCHIDHU_EXPEDIENTE",
+      "ID_EXPEDIENTE_ARCHIDHU"
+    ],
+    "id_subserie_archidhu": [
+      "ID_SUBSERIE_ARCHIDHU",
+      "ID_SUBSERIE_Archidhu",
+      "SUBSERIE_ARCHIDU"
+    ],
+    "id_documento_archidhu": [
+      "ID_DOCUMENTO_ARCHIDHU"
+    ],
+    "ruta_real": [
+      "RUTA_REAL",
+      "RUTA REAL"
+    ],
+    "fecha_apertura": [
+      "FECHA_APERTURA(YYYY-MM-DD)",
+      "FECHA_APERTURA"
+    ],
+    "fecha_cierre": [
+      "FECHA_CIERRE(YYYY-MM-DD)",
+      "FECHA_CIERRE"
+    ],
+    "soporte_expediente": [
+      "SOPORTE_EXPEDIENTE",
+      "SOPRTE_EXPEDIENTE"
+    ],
+    "estado_expediente": [
+      "ESTADO_EXPEDIENTE"
+    ],
+    "frecuencia_consulta": [
+      "FRECUENCIA_CONSULTA"
+    ],
+    "unidad_conservacion": [
+      "UNIDAD_CONSERVACION"
+    ],
+    "codigo_subserie": [
+      "CODIGO_SUBSERIE",
+      "SUBSERIE_CODIGO"
+    ],
+    "nombre_subserie": [
+      "NOMBRE_SUBSERIE"
+    ],
+    "subserie_alias": [
+      "SUBSERIE_NOMBRE"
+    ],
+    "ubicacion_expediente": [
+      "UBICACION_EXPEDIENTE",
+      "UBICACIÓN_EXPEDIENTE",
+      "UBICACIOÓN_EXPEDIENTE"
+    ],
+    "notas_expediente": [
+      "NOTAS_EXPEDIENTE"
+    ],
+    "volumen": [
+      "VOLUMEN"
+    ],
+    "numero_caja": [
+      "NUMERO_CAJA"
+    ],
+    "numero_identificacion": [
+      "NUMERO_IDENTIFICACION"
+    ],
+    "numero_carpeta": [
+      "NUMERO_CARPETA"
+    ],
+    "geo_bodega": [
+      "GEO_BODEGA"
+    ],
+    "geo_cuerpo": [
+      "GEO_CUERPO"
+    ],
+    "geo_torre": [
+      "GEO_TORRE"
+    ],
+    "geo_piso": [
+      "GEO_PISO"
+    ],
+    "repositorio": [
+      "REPOSITORIO"
+    ],
+    "fase_archivo": [
+      "FASE_ARCHIVO"
+    ]
+  }
+}
