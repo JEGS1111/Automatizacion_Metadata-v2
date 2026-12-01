@@ -40,6 +40,7 @@ class Rules:
     volumen_sep: str = " DE "
     ubicacion_vacia: bool = False
     pos_doc_vacio: bool = False
+    qa_omitir: tuple[str, ...] = ("FECHA_DEPURADA", "FECHA_RELLENADA_OTRO_EXPEDIENTE")
     sql_tabla: str = "uariv_concordia.dbo.fud_individual"
 
     @classmethod
@@ -85,5 +86,10 @@ class Rules:
             volumen_sep=str(data.get("volumen_sep", " DE ")),
             ubicacion_vacia=bool(data.get("ubicacion_vacia", False)),
             pos_doc_vacio=bool(data.get("pos_doc_vacio", False)),
+            qa_omitir=tuple(
+                str(x).strip().upper()
+                for x in data.get("qa_omitir", ("FECHA_DEPURADA", "FECHA_RELLENADA_OTRO_EXPEDIENTE"))
+                if str(x).strip()
+            ),
             sql_tabla=str(data.get("sql_tabla", "uariv_concordia.dbo.fud_individual")),
         )

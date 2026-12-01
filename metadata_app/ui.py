@@ -2832,7 +2832,7 @@ class App:
         ).pack(fill="x")
         tk.Label(
             top_card,
-            text="Verifica qué plantilla automática y estilo de ruta usa cada subserie según config/series.json y catalogo.xlsx.",
+            text="Verifica plantilla automática, estilo de ruta y reglas QA por subserie (hoja DOCUMENTO ordenada por LOTE → INT_CAJA → INT_CARPETA → ORDEN_DOCUMENTO).",
             bg=c["card"],
             fg=c["muted"],
             font=(FONT_FAMILY, 9),

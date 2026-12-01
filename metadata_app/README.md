@@ -123,7 +123,7 @@ Incluye, entre otros:
 - PDF no encontrado;
 - CRC calculado distinto al recibido;
 - fechas vacías o año `<= 2000`;
-- relleno de fechas hacia abajo (tomando la fecha de la fila superior) tras ordenar estrictamente por `LOTE -> INT_CAJA -> INT_CARPETA -> FOLIO_INICIAL`;
+- relleno de fechas hacia abajo (silencioso en `_OBSERVACIONES.xlsx`) tras ordenar estrictamente por `LOTE -> INT_CAJA -> INT_CARPETA -> ORDEN_DOCUMENTO`;
 - rangos de folios/páginas invertidos, totales incoherentes y ratios fuera de `{1,2,3}`;
 - FUD empatado;
 - `NUMERO_EXPEDIENTE` sin cruce en Archidhu y sugerencias por digitación;
@@ -159,3 +159,10 @@ La aplicación **no se conecta a SQL Server**. Solo consume Excel/CSV exportados
 - **Validación física `RATIO_FOLIO_PAGINA`**: Acepta documentos reales con mezcla de hojas a una cara y doble cara (`folios <= paginas <= max_ratio * folios`), eliminando falsos positivos como `2 folios / 3 páginas` mientras mantiene la alerta en errores reales (`3 folios / 1 página`).
 - **Control de salida limpia (2 archivos por defecto)**: La exportación de `.sql` auxiliar en disco ahora es opcional mediante la casilla **Exportar .sql auxiliar** (desmarcada por defecto), y el contador de archivos muestra el número exacto escrito en disco.
 - **Guardas reforzadas**: Validación de estados inesperados (`ESTADO_NO_ESPERADO`) tanto en `expediente` como en `documento`, soporte a `IN (NULL)` sin corrupción en `templatize_sql`, filtro por tipos `305`/`306` en Órdenes de Pago y `.gitignore` actualizado para no versionar `salidas/`, `SEGUIMIENTO_METADATA.xlsx` ni bloqueos `~$*`.
+
+## Ajustes v4 (QA limpio para Inserciones + Orden `ORDEN_DOCUMENTO`)
+
+- **Orden exacto de la hoja `DOCUMENTO` / `DOCUMENTOS`**: Se ordena siempre por `LOTE -> INT_CAJA -> INT_CARPETA -> ORDEN_DOCUMENTO` (tomando el orden del prefijo `##-` del archivo PDF cuando `ORDEN_DOCUMENTO` viene vacío en DBeaver), evitando desorden por errores de digitación en folios.
+- **Observaciones QA enfocadas en hallazgos accionables**:
+  - Se omiten del archivo `_OBSERVACIONES.xlsx` las alertas informativas de fechas (`FECHA_DEPURADA`, `FECHA_RELLENADA_OTRO_EXPEDIENTE`) — aunque las fechas siguen limpiándose y rellenándose en el Excel de Metadata — y `FUD_DUPLICADO_EN_LOTE` en modo Inserciones (configurable en `config/series.json` mediante `qa_omitir`).
+  - Las validaciones de folios reportan únicamente inconsistencias reales: `RATIO_FOLIO_PAGINA` (más de 3 páginas o menos de 1 por folio), `RANGO_INVERTIDO`, `TOTALES_INCOHERENTES` y **`FOLIO_REPETIDO`** estrictamente dentro del **mismo `ID_EXPEDIENTE`** (indicando ambos `ID_DOCUMENTO` involucrados).

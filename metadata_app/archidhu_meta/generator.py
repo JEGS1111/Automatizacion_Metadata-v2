@@ -34,6 +34,7 @@ from .qa import (
     EXPEDIENTE_ELIMINADO,
     FECHA_DEPURADA,
     FECHA_RELLENADA_OTRO_EXPEDIENTE,
+    FOLIO_REPETIDO,
     FUD_DUPLICADO_EN_LOTE,
     FUD_EMPATE,
     FUD_VACIO,
@@ -160,31 +161,51 @@ class MetadataGenerator:
                 if cleaned:
                     seen_by_num.setdefault(cleaned, []).append((res.stats.id_lote, exp_id))
 
-        # Detectar NUMERO_EXPEDIENTE repetido entre lotes distintos del consolidado
-        for num_val, occurrences in seen_by_num.items():
-            distinct_lotes = {lid for lid, _ in occurrences}
-            if len(occurrences) > 1 and len(distinct_lotes) > 1:
-                detail = ", ".join(f"Lote {lid} (Exp {eid})" for lid, eid in occurrences)
-                for lid, eid in occurrences:
-                    qa.items.append(
-                        qa.items[0].__class__(
-                            tipo=FUD_DUPLICADO_EN_LOTE,
-                            id_lote=lid,
-                            id_expediente=clean(eid),
-                            id_documento="",
-                            descripcion=f"NUMERO_EXPEDIENTE repetido entre lotes del consolidado: {detail}",
-                            valor=num_val,
+        # En lotes de inserciones un mismo FUD puede repetirse entre lotes; solo alertar si no está omitido.
+        first_sub = results[0].stats.subserie
+        omit_fud_dup = all(
+            FUD_DUPLICADO_EN_LOTE in self.settings.merged_rules(
+                "10" if "FUD INDIVIDUAL" in clean(first_sub).upper() else "0",
+                r.stats.id_lote,
+                lote_nombre=r.stats.lote,
+            ).get("qa_omitir", ())
+            for r in results
+        )
+        if not omit_fud_dup:
+            for num_val, occurrences in seen_by_num.items():
+                distinct_lotes = {lid for lid, _ in occurrences}
+                if len(occurrences) > 1 and len(distinct_lotes) > 1:
+                    detail = ", ".join(f"Lote {lid} (Exp {eid})" for lid, eid in occurrences)
+                    for lid, eid in occurrences:
+                        qa.items.append(
+                            self._make_qa_item(
+                                FUD_DUPLICADO_EN_LOTE,
+                                lid,
+                                eid,
+                                "",
+                                f"NUMERO_EXPEDIENTE repetido entre lotes del consolidado: {detail}",
+                                num_val,
+                            )
                         )
-                        if qa.items
-                        else self._make_qa_item(
-                            FUD_DUPLICADO_EN_LOTE,
-                            lid,
-                            eid,
-                            "",
-                            f"NUMERO_EXPEDIENTE repetido entre lotes del consolidado: {detail}",
-                            num_val,
-                        )
-                    )
+
+        # Garantizar orden final exacto: EXPEDIENTES (LOTE-INT_CAJA-INT_CARPETA) y DOCUMENTOS (LOTE-INT_CAJA-INT_CARPETA-ORDEN_DOCUMENTO)
+        exp_rows.sort(
+            key=lambda r: (
+                last_number(r.get("lote", "")),
+                to_int(r.get("int_caja")),
+                to_int(r.get("int_carpeta")),
+                to_int(r.get("id_expediente")),
+            )
+        )
+        doc_rows.sort(
+            key=lambda r: (
+                last_number(r.get("lote", "")),
+                to_int(r.get("int_caja")),
+                to_int(r.get("int_carpeta")),
+                to_int(r.get("orden_documento")),
+                to_int(r.get("id_documento")),
+            )
+        )
 
         write_with_template(chosen_tpl, destination, exp_rows, doc_rows, self.settings.alias_salida)
         qa_path = destination.with_name(destination.stem + "_OBSERVACIONES.xlsx")
@@ -330,7 +351,7 @@ class MetadataGenerator:
         catalog = self._catalog(request.catalog_path)
         lote = self._resolve_lote_info(catalog, request, idx_src)
         rules = Rules.from_settings(self.settings, lote, index_source=idx_src)
-        qa = QACollector(request.id_lote)
+        qa = QACollector(request.id_lote, omitted_types=rules.qa_omitir)
         aliases_in = self.settings.alias_entrada
         aliases_out = self.settings.alias_salida
 
@@ -428,6 +449,23 @@ class MetadataGenerator:
             # "carpeta_orden".
             template_style = rules.ruta_archivo_style
         doc_rows = self._apply_routes(doc_rows, doc, lote, rules, template_style)
+        exp_rows.sort(
+            key=lambda r: (
+                last_number(r.get("lote", "")),
+                to_int(r.get("int_caja")),
+                to_int(r.get("int_carpeta")),
+                to_int(r.get("id_expediente")),
+            )
+        )
+        doc_rows.sort(
+            key=lambda r: (
+                last_number(r.get("lote", "")),
+                to_int(r.get("int_caja")),
+                to_int(r.get("int_carpeta")),
+                to_int(r.get("orden_documento")),
+                to_int(r.get("id_documento")),
+            )
+        )
 
         output_path = Path(request.output_path) if request.output_path else Path(f"METADATA_LOTE_{lote.id_lote}.xlsx")
         qa_path = output_path.with_name(output_path.stem + "_OBSERVACIONES.xlsx")
@@ -744,6 +782,18 @@ class MetadataGenerator:
         doc["_caja_sort"] = doc["_int_caja"]
         doc["_carpeta_sort"] = doc["_int_carpeta"]
 
+        def _extract_file_order(filename: str) -> int:
+            m = re.match(r"^\s*(\d+)\s*[-_ ]", clean(filename))
+            return int(m.group(1)) if m else 0
+
+        doc["_orden_archivo"] = doc["_archivo"].map(_extract_file_order)
+        # Orden real del documento: columna ORDEN_DOCUMENTO -> prefijo ##- del PDF -> PAGINA_INICIAL -> FOLIO_INICIAL
+        orden_sort_vals: list[int] = []
+        for idx, row in doc.iterrows():
+            ord_val = int(row["_orden"]) or int(row["_orden_archivo"]) or int(row["_pag_ini"]) or int(row["_folio_ini"])
+            orden_sort_vals.append(ord_val)
+        doc["_orden_sort"] = orden_sort_vals
+
     def _assign_dates(self, doc: pd.DataFrame, rules: Rules, qa: QACollector) -> pd.DataFrame:
         doc["_fecha"] = doc["_fecha_raw"].map(lambda value: parse_date(value, rules.fecha_anio_minimo))
         for _, row in doc.iterrows():
@@ -757,10 +807,10 @@ class MetadataGenerator:
                 )
 
         doc["_id_doc_num"] = doc["_id_doc"].map(to_int)
-        # Regla de negocio: ordenar estrictamente por LOTE -> INT_CAJA -> INT_CARPETA -> FOLIO_INICIAL
-        # antes de arrastrar las fechas vacías desde la fila superior.
+        # Regla de negocio: ordenar estrictamente por LOTE -> INT_CAJA -> INT_CARPETA -> ORDEN_DOCUMENTO
+        # antes de arrastrar las fechas vacías desde la fila superior y emitir la hoja DOCUMENTO.
         doc = doc.sort_values(
-            ["_lote_sort", "_int_caja", "_int_carpeta", "_folio_ini", "_pag_ini", "_orden", "_id_doc_num"],
+            ["_lote_sort", "_int_caja", "_int_carpeta", "_orden_sort", "_pag_ini", "_folio_ini", "_id_doc_num"],
             kind="stable",
         ).reset_index(drop=True)
 
@@ -778,7 +828,7 @@ class MetadataGenerator:
                         FECHA_RELLENADA_OTRO_EXPEDIENTE,
                         row["_id_exp"],
                         row["_id_doc"],
-                        descripcion="fecha tomada de la fila superior de otro expediente (orden LOTE-INT_CAJA-INT_CARPETA-FOLIO_INICIAL)",
+                        descripcion="fecha tomada de la fila superior de otro expediente (orden LOTE-INT_CAJA-INT_CARPETA-ORDEN_DOCUMENTO)",
                         valor=value.strftime("%Y-%m-%d"),
                     )
             if pd.notna(value):
@@ -794,7 +844,7 @@ class MetadataGenerator:
             filled += still_na
 
         doc["_fechas_rellenadas"] = filled
-        self.log(f"Fechas rellenadas hacia abajo (orden LOTE -> INT_CAJA -> INT_CARPETA -> FOLIO_INICIAL): {filled}")
+        self.log(f"Fechas rellenadas hacia abajo (orden LOTE -> INT_CAJA -> INT_CARPETA -> ORDEN_DOCUMENTO): {filled}")
         return doc
 
     def _validate_document_totals(self, doc: pd.DataFrame, rules: Rules, qa: QACollector) -> None:
@@ -848,13 +898,37 @@ class MetadataGenerator:
             doc.at[idx, "_total_paginas"] = total_paginas
 
     def _validate_page_sequences(self, doc: pd.DataFrame, rules: Rules, qa: QACollector) -> None:
-        """Valida continuidad de PAGINA_INICIAL..PAGINAS_FINAL y folio inicial en expedientes nuevos."""
+        """Valida folios repetidos dentro del MISMO expediente y continuidad real de páginas."""
         for exp_id, group in doc.groupby("_id_exp", sort=False):
             prev_pf: int | None = None
-            prev_ff: int | None = None
+            seen_folios: dict[int, tuple[str, int, int]] = {}
             for order_idx, (_, row) in enumerate(group.iterrows(), start=1):
                 pi, pf = int(row["_pag_ini"]), int(row["_pag_fin"])
                 fi, ff = int(row["_folio_ini"]), int(row["_folio_fin"])
+                doc_id = clean(row["_id_doc"])
+
+                # 1) Validar folios repetidos EXCLUSIVAMENTE dentro del mismo ID_EXPEDIENTE
+                if fi > 0 and ff >= fi:
+                    repeated = [f for f in range(fi, ff + 1) if f in seen_folios]
+                    if repeated:
+                        other_doc, other_fi, other_ff = seen_folios[repeated[0]]
+                        rep_str = ", ".join(str(f) for f in repeated[:5])
+                        if len(repeated) > 5:
+                            rep_str += ", ..."
+                        qa.add(
+                            FOLIO_REPETIDO,
+                            exp_id,
+                            doc_id,
+                            descripcion=(
+                                f"folio(s) repetido(s) dentro del mismo expediente {exp_id} "
+                                f"(doc {other_doc} F {other_fi}-{other_ff} y doc {doc_id} F {fi}-{ff})"
+                            ),
+                            valor=f"folio(s) {rep_str}",
+                        )
+                    for f in range(fi, ff + 1):
+                        seen_folios.setdefault(f, (doc_id, fi, ff))
+
+                # 2) Validar continuidad de páginas dentro del mismo expediente
                 if pi <= 0 or pf < pi:
                     continue
                 if order_idx == 1:
@@ -862,7 +936,7 @@ class MetadataGenerator:
                         qa.add(
                             SECUENCIA_PAGINAS_ROTA,
                             exp_id,
-                            row["_id_doc"],
+                            doc_id,
                             descripcion=f"la página inicial del primer documento debe ser 1 (encontrada {pi})",
                             valor=f"P {pi}-{pf}",
                         )
@@ -870,30 +944,19 @@ class MetadataGenerator:
                         qa.add(
                             SECUENCIA_PAGINAS_ROTA,
                             exp_id,
-                            row["_id_doc"],
+                            doc_id,
                             descripcion=f"en expediente nuevo el folio inicial debe iniciar en 1 (encontrado {fi})",
                             valor=f"F {fi}-{ff}",
                         )
-                else:
-                    if prev_pf is not None and pi != prev_pf + 1:
-                        qa.add(
-                            SECUENCIA_PAGINAS_ROTA,
-                            exp_id,
-                            row["_id_doc"],
-                            descripcion=f"secuencia de páginas rota: se esperaba {prev_pf + 1} y aparece {pi}",
-                            valor=f"prev P fin={prev_pf} | actual P {pi}-{pf}",
-                        )
-                    if prev_ff is not None and fi > 0 and ff >= fi and fi <= prev_ff:
-                        qa.add(
-                            SECUENCIA_PAGINAS_ROTA,
-                            exp_id,
-                            row["_id_doc"],
-                            descripcion=f"traslape de folios con documento previo (previo cerró en {prev_ff}, actual inicia en {fi})",
-                            valor=f"prev F fin={prev_ff} | actual F {fi}-{ff}",
-                        )
+                elif prev_pf is not None and pi != prev_pf + 1:
+                    qa.add(
+                        SECUENCIA_PAGINAS_ROTA,
+                        exp_id,
+                        doc_id,
+                        descripcion=f"secuencia de páginas rota en expediente {exp_id}: se esperaba {prev_pf + 1} y aparece {pi}",
+                        valor=f"prev P fin={prev_pf} | actual P {pi}-{pf}",
+                    )
                 prev_pf = pf
-                if ff >= fi and fi > 0:
-                    prev_ff = ff
 
     # ------------------------------------------------------------------
     # Número de expediente y duplicados

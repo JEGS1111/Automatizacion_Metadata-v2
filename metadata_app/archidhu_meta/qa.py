@@ -32,6 +32,7 @@ FUD_EMPATE = "FUD_EMPATE"
 FUD_VACIO = "FUD_VACIO"
 FUD_DUPLICADO_EN_LOTE = "FUD_DUPLICADO_EN_LOTE"
 SECUENCIA_PAGINAS_ROTA = "SECUENCIA_PAGINAS_ROTA"
+FOLIO_REPETIDO = "FOLIO_REPETIDO"
 SIN_NOMBRE_PERSONA = "SIN_NOMBRE_PERSONA"
 NO_CRUZA_ARCHIDHU = "NO_CRUZA_ARCHIDHU"
 SUGERENCIA_ARCHIDHU = "SUGERENCIA_ARCHIDHU"
@@ -40,8 +41,9 @@ ESTADO_NO_ESPERADO = "ESTADO_NO_ESPERADO"
 
 
 class QACollector:
-    def __init__(self, id_lote: int | str):
+    def __init__(self, id_lote: int | str, omitted_types: set[str] | tuple[str, ...] | list[str] = ()):
         self.id_lote = id_lote
+        self.omitted_types: set[str] = {clean(t).upper() for t in omitted_types if clean(t)}
         self.items: list[QAItem] = []
 
     def add(
@@ -52,6 +54,8 @@ class QACollector:
         descripcion: str = "",
         valor: object = "",
     ) -> None:
+        if clean(tipo).upper() in self.omitted_types:
+            return
         self.items.append(
             QAItem(
                 tipo=tipo,
